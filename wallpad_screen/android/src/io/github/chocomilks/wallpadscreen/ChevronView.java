@@ -1,41 +1,29 @@
 package io.github.chocomilks.wallpadscreen;
 
-import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.os.SystemClock;
 import android.view.View;
-import android.view.animation.LinearInterpolator;
 
 /**
  * 이동 방향 표시: 셰브론 3개가 이동 방향으로 차례로 밝아지며 흐른다 (˄˄˄ / ˅˅˅).
- * 멈춤이면 아무것도 그리지 않고 애니메이션도 멈춘다(유휴 CPU 0).
+ * 멈춤이면 아무것도 그리지 않고 다음 프레임도 요청하지 않는다(유휴 CPU 0).
+ * 월패드는 시스템 애니메이터 배율이 꺼져 있어 ValueAnimator 를 쓰지 않고, 그릴 때마다 시각으로 위상을 계산한 뒤
+ * postInvalidateOnAnimation() 으로 다음 프레임을 요청한다.
  */
 final class ChevronView extends View {
     private static final long PERIOD = 1100; // 한 바퀴 (엘베 한 층 ≈ 1.5초보다 약간 빠르게)
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
-    private final ValueAnimator anim;
     private String dir = "stop";
-    private float phase = 0f;
 
     ChevronView(Context c) {
         super(c);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setStrokeJoin(Paint.Join.ROUND);
-        anim = ValueAnimator.ofFloat(0f, 1f);
-        anim.setDuration(PERIOD);
-        anim.setRepeatCount(ValueAnimator.INFINITE);
-        anim.setInterpolator(new LinearInterpolator());
-        anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
-            @Override
-            public void onAnimationUpdate(ValueAnimator a) {
-                phase = (Float) a.getAnimatedValue();
-                invalidate();
-            }
-        });
     }
 
     void setColor(int c) {
@@ -49,29 +37,7 @@ final class ChevronView extends View {
             return;
         }
         dir = nd;
-        updateRunning();
         invalidate();
-    }
-
-    @Override
-    protected void onAttachedToWindow() {
-        super.onAttachedToWindow();
-        updateRunning();
-    }
-
-    @Override
-    protected void onDetachedFromWindow() {
-        anim.cancel();
-        super.onDetachedFromWindow();
-    }
-
-    private void updateRunning() {
-        boolean want = !"stop".equals(dir) && getWindowToken() != null;
-        if (want && !anim.isStarted()) {
-            anim.start();
-        } else if (!want && anim.isStarted()) {
-            anim.cancel();
-        }
     }
 
     @Override
@@ -79,6 +45,7 @@ final class ChevronView extends View {
         if ("stop".equals(dir)) {
             return;
         }
+        float phase = (SystemClock.uptimeMillis() % PERIOD) / (float) PERIOD;
         boolean up = "up".equals(dir);
         float w = getWidth();
         float h = getHeight();
@@ -111,5 +78,6 @@ final class ChevronView extends View {
             c.drawPath(path, paint);
         }
         paint.setAlpha(base);
+        postInvalidateOnAnimation(); // 움직이는 동안만 다음 프레임
     }
 }

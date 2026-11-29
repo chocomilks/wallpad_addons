@@ -318,19 +318,20 @@ public final class InfoActivity extends Activity implements Model.Listener {
 
         // 검침 5칸
         LinearLayout meter = row();
-        LinearLayout.LayoutParams mlp = lp(-1, 96, 0);
+        LinearLayout.LayoutParams mlp = lp(-1, 108, 0); // 4줄 + 한글 아래 여백
         mlp.topMargin = 10;
         root.addView(meter, mlp);
         for (int i = 0; i < 5; i++) {
             LinearLayout t = col();
             t.setBackgroundDrawable(round(TILE, 10));
-            t.setPadding(14, 7, 8, 7);
+            t.setPadding(14, 4, 8, 4);
             tiles[i][0] = text(14, SUB, false);
             tiles[i][1] = text(23, TEXT, true);
             tiles[i][2] = text(15, SUB, false);
             tiles[i][3] = text(14, SUB, false);
-            tiles[i][1].setPadding(0, 2, 0, 3);
             for (TextView tv : tiles[i]) {
+                // 한글(DroidSansFallback)은 글꼴 여백을 끄면 아랫부분이 잘린다('예상 5.2만원')
+                tv.setIncludeFontPadding(true);
                 tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 t.addView(tv);
             }
