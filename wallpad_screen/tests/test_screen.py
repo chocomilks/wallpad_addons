@@ -43,6 +43,7 @@ class WeatherTest(unittest.TestCase):
         self.assertEqual(w["cond"], "구름 조금")
         self.assertEqual(w["hilo"], "최고 8° · 최저 -1°")
         self.assertEqual([d["d"] for d in w["days"]], ["월", "화", "수"])
+        self.assertEqual(w["icon"], "partlycloudy")
         self.assertEqual(w["days"][0]["t"], "6° / -2°")
 
     def test_probability_and_missing(self):
@@ -109,6 +110,17 @@ class MeterTest(unittest.TestCase):
         g = m["tiles"][2]
         self.assertEqual((g["value"], g["delta"], g["sub"]), ("0 ㎥", "", "예상 1,250원"))
         self.assertEqual(m["footer"], "이번달 공과금 142,263원 · 월말 예상 148,298원")
+
+    def test_delta_rules(self):
+        self.assertEqual(view.delta(324.0, 311.786), ("-4%", "down"))
+        self.assertEqual(view.delta(100, 102), ("+2%", "flat"))
+        self.assertEqual(view.delta(100, 190), ("+90%", "up"))
+        self.assertEqual(view.delta(0.05, 0.471), ("지난달의 9.4배", "up"))  # 난방 +842% 대신
+        self.assertEqual(view.delta(1, 2), ("지난달의 2배", "up"))
+        self.assertEqual(view.delta(1, 12.4), ("지난달의 12배", "up"))
+        self.assertEqual(view.delta(0.01, 0.5), ("", "flat"))  # 지난달이 너무 적음
+        self.assertEqual(view.delta(0.0, 0.5), ("", "flat"))
+        self.assertEqual(view.delta(None, 3), ("", "flat"))
 
     def test_won_short(self):
         self.assertEqual(view.won_short(60000), "6만원")

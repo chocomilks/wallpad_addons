@@ -44,7 +44,7 @@
 | `ev_call_status_entity` | (선택) `idle`/`calling`/`failed` — 버튼 문구, 호출 중 화면 유지 |
 | `ev_phase_entity` / `ev_home_floor_entity` | (선택) `arrived` 이고 집 층이면 "도착했어요" 표시 |
 | `ev_tracking_timer` | (선택) 활성이면 화면 유지 |
-| `meter_prefix` | (선택) Wallpad Meter 원격검침 센서 접두어. 증감률 = 월말 예상 ÷ 지난달 사용량 |
+| `meter_prefix` | (선택) Wallpad Meter 원격검침 센서 접두어. 증감률 = 월말 예상 ÷ 지난달 사용량 (두 배 이상이면 '지난달의 N배', 20배 이상이면 표시 안 함) |
 
 ## 앱 ↔ 애드온 프로토콜
 
