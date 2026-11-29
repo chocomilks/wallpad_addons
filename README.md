@@ -20,6 +20,12 @@
  이번달·누적·일별 사용량과 예상 요금을 MQTT로 HA에 올리는 애드온입니다. 단가는 구성에서 바꿀 수 있습니다.
  자세한 설정은 [wallpad_meter/README.md](wallpad_meter/README.md)를 참고하세요.
 
+### Wallpad Screen 월패드 대기화면 (wallpad_screen)
+
+ 코맥스 월패드(Android 4.2) 화면이 켜질 때 코맥스 런처 위에 날씨·엘리베이터(현황·호출)·원격검침 정보 화면을 띄우는 애드온입니다.
+ 월패드 앱은 애드온이 빌드해 망고 adb 경유로 자동 설치하며, 통화·방문자 화면이 항상 우선입니다.
+ 자세한 설정은 [wallpad_screen/README.md](wallpad_screen/README.md)를 참고하세요.
+
 ### Kocom Wallpad Controller with RS485 (kocomRS485)
 
  랜이님이 만든 코콤 월패드 파이썬 프로그램을 애드온으로 포팅한 것입니다.
