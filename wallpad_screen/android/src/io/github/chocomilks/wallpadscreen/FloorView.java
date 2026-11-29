@@ -13,8 +13,8 @@ import android.widget.TextView;
 
 /**
  * 층수 표시. 값이 바뀌면 이동 방향으로 숫자가 굴러간다.
- *   내려가는 중: 새 숫자가 위에서 내려오고 옛 숫자는 아래로 빠짐 / 올라가는 중: 그 반대
- *   멈춤·모름: 제자리에서 교차 페이드
+ *   숫자가 작아지면(내려감): 새 숫자가 위에서 내려오고 옛 숫자는 아래로 빠짐 / 커지면: 그 반대
+ *   숫자로 못 읽으면(—): 엘베 방향 값, 그것도 멈춤이면 제자리 교차 페이드
  *
  * 월패드는 시스템 애니메이터 배율(animator_duration_scale)이 꺼져 있어 ValueAnimator/ViewPropertyAnimator 가
  * 곧바로 끝 상태로 건너뛴다. 그래서 Choreographer 프레임마다 경과 시간으로 직접 위치를 계산한다
@@ -80,7 +80,12 @@ final class FloorView extends FrameLayout implements Choreographer.FrameCallback
         in.setText(text);
         in.setTextColor(color);
         in.setVisibility(VISIBLE);
-        from = "down".equals(dir) ? -h : "up".equals(dir) ? h : 0f;
+        // 굴러가는 방향은 숫자 크기로 정한다(도착 순간엔 방향 값이 멈춤·반대로 먼저 바뀌기 때문).
+        // 숫자로 못 읽을 때만 엘베 방향 값을 쓴다.
+        Integer a = level(old);
+        Integer b = level(text);
+        String roll = (a != null && b != null) ? (b > a ? "up" : "down") : dir;
+        from = "down".equals(roll) ? -h : "up".equals(roll) ? h : 0f;
         cur = in;
         spare = out;
         start = SystemClock.uptimeMillis();
@@ -132,6 +137,22 @@ final class FloorView extends FrameLayout implements Choreographer.FrameCallback
     protected void onDetachedFromWindow() {
         finishNow();
         super.onDetachedFromWindow();
+    }
+
+    /** "7" → 7, "B1" → -1, "B2" → -2, 그 외 null (지하는 1층보다 아래로) */
+    static Integer level(String f) {
+        if (f == null) {
+            return null;
+        }
+        String t = f.trim().toUpperCase();
+        try {
+            if (t.startsWith("B")) {
+                return -Integer.parseInt(t.substring(1));
+            }
+            return Integer.parseInt(t);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     private static void reset(View v) {

@@ -29,7 +29,8 @@
             </intent-filter>
         </receiver>
 
-        <!-- 최근 앱 목록에 안 나오고, 코맥스 작업과 섞이지 않게 별도 task -->
+        <!-- 최근 앱 목록에 안 나오고, 코맥스 작업과 섞이지 않게 별도 task.
+             noHistory 는 쓰지 않음: 화면 꺼진 채 미리 띄워 둔 화면이 꺼짐 중에 닫히면 안 되므로 -->
         <activity
             android:name=".InfoActivity"
             android:theme="@android:style/Theme.Holo.NoActionBar.Fullscreen"
@@ -37,7 +38,6 @@
             android:launchMode="singleTask"
             android:taskAffinity="io.github.chocomilks.wallpadscreen.info"
             android:excludeFromRecents="true"
-            android:noHistory="true"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="false" />
     </application>

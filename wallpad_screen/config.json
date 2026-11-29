@@ -1,6 +1,6 @@
 {
   "name": "Wallpad Screen 월패드 대기화면",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "slug": "wallpad_screen",
   "description": "코맥스 월패드(Android 4.2) 화면이 켜질 때 날씨·엘리베이터·원격검침 정보 화면을 띄우는 애드온 (망고 SSH → adb 경유, 월패드 앱 자동 설치)",
   "url": "https://github.com/chocomilks/wallpad_addons/tree/master/wallpad_screen",
