@@ -1,16 +1,13 @@
 package io.github.chocomilks.wallpadscreen;
 
-import android.animation.Animator;
-import android.animation.AnimatorListenerAdapter;
-import android.animation.AnimatorSet;
-import android.animation.ObjectAnimator;
 import android.content.Context;
 import android.graphics.Typeface;
+import android.os.SystemClock;
 import android.util.Log;
 import android.util.TypedValue;
+import android.view.Choreographer;
 import android.view.Gravity;
 import android.view.View;
-import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 
@@ -18,16 +15,22 @@ import android.widget.TextView;
  * 층수 표시. 값이 바뀌면 이동 방향으로 숫자가 굴러간다.
  *   내려가는 중: 새 숫자가 위에서 내려오고 옛 숫자는 아래로 빠짐 / 올라가는 중: 그 반대
  *   멈춤·모름: 제자리에서 교차 페이드
- * 엘베 한 층 ≈ 1.5초, 폴링 1초라 0.6초면 다음 값 전에 끝난다. 도중에 새 값이 오면 즉시 정리하고 다시 시작.
- * (0.2.0 은 0.35초 ViewPropertyAnimator 였는데 월패드 LCD 에서 거의 안 보여서 길게·명시적으로 바꿈)
+ *
+ * 월패드는 시스템 애니메이터 배율(animator_duration_scale)이 꺼져 있어 ValueAnimator/ViewPropertyAnimator 가
+ * 곧바로 끝 상태로 건너뛴다. 그래서 Choreographer 프레임마다 경과 시간으로 직접 위치를 계산한다
+ * (시스템 설정은 코맥스 화면에도 영향을 주므로 바꾸지 않는다).
  */
-final class FloorView extends FrameLayout {
+final class FloorView extends FrameLayout implements Choreographer.FrameCallback {
     private static final long DURATION = 600;
 
     private TextView cur;
     private TextView spare;
-    private AnimatorSet running;
     private int color;
+    // 진행 중인 전환
+    private TextView in;
+    private TextView out;
+    private float from; // in 의 시작 translationY (0 이면 교차 페이드)
+    private long start = -1;
 
     FloorView(Context c, int textPx) {
         super(c);
@@ -65,55 +68,70 @@ final class FloorView extends FrameLayout {
             return;
         }
         String old = cur.getText().toString();
-        if (running != null) {
-            running.end(); // 진행 중이면 끝 상태로 정리 (onAnimationEnd 에서 spare 리셋)
-        }
+        finishNow();
         int h = getHeight();
         Log.i(LinkServer.TAG, "floor " + old + "→" + text + " " + dir + " h=" + h);
-        if (h == 0 || old.length() == 0) { // 아직 그려지기 전이면 바로
+        if (h == 0 || old.length() == 0 || getWindowToken() == null) { // 아직 그려지기 전이면 바로
             cur.setText(text);
             return;
         }
-        final TextView in = spare;
-        final TextView out = cur;
+        in = spare;
+        out = cur;
         in.setText(text);
         in.setTextColor(color);
         in.setVisibility(VISIBLE);
-        AnimatorSet set = new AnimatorSet();
-        if ("up".equals(dir) || "down".equals(dir)) {
-            float from = "down".equals(dir) ? -h : h;
-            set.playTogether(
-                    ObjectAnimator.ofFloat(in, "translationY", from, 0f),
-                    ObjectAnimator.ofFloat(in, "alpha", 0.3f, 1f),
-                    ObjectAnimator.ofFloat(out, "translationY", 0f, -from),
-                    ObjectAnimator.ofFloat(out, "alpha", 1f, 0f));
-        } else {
-            in.setTranslationY(0);
-            set.playTogether(
-                    ObjectAnimator.ofFloat(in, "alpha", 0f, 1f),
-                    ObjectAnimator.ofFloat(out, "alpha", 1f, 0f));
-        }
-        set.setDuration(DURATION);
-        set.setInterpolator(new DecelerateInterpolator(1.4f));
-        in.setLayerType(LAYER_TYPE_HARDWARE, null);
-        out.setLayerType(LAYER_TYPE_HARDWARE, null);
-        set.addListener(new AnimatorListenerAdapter() {
-            @Override
-            public void onAnimationEnd(Animator a) {
-                in.setLayerType(LAYER_TYPE_NONE, null);
-                out.setLayerType(LAYER_TYPE_NONE, null);
-                in.setTranslationY(0);
-                in.setAlpha(1f);
-                reset(out);
-                if (running == a) {
-                    running = null;
-                }
-            }
-        });
+        from = "down".equals(dir) ? -h : "up".equals(dir) ? h : 0f;
         cur = in;
         spare = out;
-        running = set;
-        set.start();
+        start = SystemClock.uptimeMillis();
+        apply(0f);
+        Choreographer.getInstance().postFrameCallback(this);
+    }
+
+    @Override
+    public void doFrame(long frameTimeNanos) {
+        if (start < 0) {
+            return;
+        }
+        float t = (SystemClock.uptimeMillis() - start) / (float) DURATION;
+        if (t >= 1f) {
+            finishNow();
+            return;
+        }
+        apply(t);
+        Choreographer.getInstance().postFrameCallback(this);
+    }
+
+    /** t: 0..1 진행률 → 감속 곡선으로 위치·투명도 */
+    private void apply(float t) {
+        float e = 1f - (1f - t) * (1f - t) * (1f - t); // easeOutCubic
+        if (from != 0f) {
+            in.setTranslationY(from * (1f - e));
+            out.setTranslationY(-from * e);
+            in.setAlpha(0.3f + 0.7f * e);
+            out.setAlpha(1f - e);
+        } else {
+            in.setTranslationY(0);
+            in.setAlpha(e);
+            out.setAlpha(1f - e);
+        }
+    }
+
+    private void finishNow() {
+        if (start < 0) {
+            return;
+        }
+        start = -1;
+        Choreographer.getInstance().removeFrameCallback(this);
+        in.setTranslationY(0);
+        in.setAlpha(1f);
+        reset(out);
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        finishNow();
+        super.onDetachedFromWindow();
     }
 
     private static void reset(View v) {
