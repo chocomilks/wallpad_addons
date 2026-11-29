@@ -63,7 +63,7 @@ public final class InfoActivity extends Activity implements Model.Listener {
     private ChevronView evDir;
     private TextView evLabel;
     private Button evCall;
-    private final TextView[][] tiles = new TextView[5][3];
+    private final TextView[][] tiles = new TextView[5][4];
     private final LinearLayout[] tileBoxes = new LinearLayout[5];
     private TextView footer, status;
     private int pendingCmd = -1;
@@ -201,11 +201,19 @@ public final class InfoActivity extends Activity implements Model.Listener {
             }
             tiles[i][0].setText(t.optString("name"));
             tiles[i][1].setText(t.optString("value", "—"));
+            // 3줄: 증감(색) / 4줄: 예상 요금 — 한 줄에 몰면 '지난달의 9.4배 · 예상 5.4만원' 이 잘림
             String delta = t.optString("delta", "");
             String sub = t.optString("sub", "");
-            tiles[i][2].setText(delta.length() > 0 ? delta + " · " + sub : sub);
             String trend = t.optString("trend", "flat");
-            tiles[i][2].setTextColor("up".equals(trend) ? UP : "down".equals(trend) ? DOWN : SUB);
+            if (delta.length() > 0) {
+                tiles[i][2].setText(delta);
+                tiles[i][2].setTextColor("up".equals(trend) ? UP : "down".equals(trend) ? DOWN : SUB);
+                tiles[i][3].setText(sub);
+            } else {
+                tiles[i][2].setText(sub);
+                tiles[i][2].setTextColor(SUB);
+                tiles[i][3].setText("");
+            }
         }
         footer.setText(m.optString("footer", ""));
         renderStatus();
@@ -316,13 +324,16 @@ public final class InfoActivity extends Activity implements Model.Listener {
         for (int i = 0; i < 5; i++) {
             LinearLayout t = col();
             t.setBackgroundDrawable(round(TILE, 10));
-            t.setPadding(14, 8, 10, 8);
-            tiles[i][0] = text(15, SUB, false);
-            tiles[i][1] = text(24, TEXT, true);
+            t.setPadding(14, 7, 8, 7);
+            tiles[i][0] = text(14, SUB, false);
+            tiles[i][1] = text(23, TEXT, true);
             tiles[i][2] = text(15, SUB, false);
-            t.addView(tiles[i][0]);
-            t.addView(tiles[i][1]);
-            t.addView(tiles[i][2]);
+            tiles[i][3] = text(14, SUB, false);
+            tiles[i][1].setPadding(0, 2, 0, 3);
+            for (TextView tv : tiles[i]) {
+                tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                t.addView(tv);
+            }
             tileBoxes[i] = t;
             meter.addView(t, lpW(1f, 0, 0, i < 4 ? 8 : 0, 0));
         }
