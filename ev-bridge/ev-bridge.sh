@@ -7,7 +7,7 @@
 [ -f /root/ev-bridge.conf ] && . /root/ev-bridge.conf
 MQTT_HOST="${MQTT_HOST:-192.168.0.67}"; MQTT_PORT="${MQTT_PORT:-1883}"
 EV_IP="${EV_IP:-10.0.0.2}"; EV_PORT="${EV_PORT:-29715}"
-POLL_FAST="${POLL_FAST:-1}"; MON_TTL="${MON_TTL:-120}"
+POLL_FAST="${POLL_FAST:-0.7}"; MON_TTL="${MON_TTL:-150}"
 BASE="wallpad/elevator"; CMD="$BASE/cmd"
 DEADLINE=/tmp/ev_mon_deadline; PPID_F=/tmp/ev_poller.pid; LAST_F=/tmp/ev_last
 
