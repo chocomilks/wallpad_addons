@@ -1,0 +1,58 @@
+name: wallpad_screen
+
+on:
+  push:
+    paths: ["wallpad_screen/**", ".github/workflows/wallpad_screen.yml"]
+  pull_request:
+    paths: ["wallpad_screen/**", ".github/workflows/wallpad_screen.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    name: 월패드 앱 APK 빌드
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: SDK 패키지 (API 17 플랫폼, build-tools)
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-17" "build-tools;34.0.0" > /dev/null
+      - name: 빌드
+        run: sh wallpad_screen/android/build.sh "$PWD/out/wallpad-screen.apk"
+      - name: APK 확인 (minSdk, 권한, 서명)
+        run: |
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+          "$BT/aapt2" dump badging out/wallpad-screen.apk | grep -E "package:|sdkVersion|uses-permission"
+          "$BT/apksigner" verify --verbose --min-sdk-version 17 out/wallpad-screen.apk | head -5
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wallpad-screen-apk
+          path: out/
+
+  addon:
+    name: 애드온 테스트
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r wallpad_screen/requirements.txt pyflakes
+      - run: python -m pyflakes wallpad_screen/screen wallpad_screen/tests
+      - run: python -m unittest discover -s wallpad_screen/tests -v
+
+  docker:
+    name: 애드온 도커 빌드 (HA 와 같은 빌드)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t wallpad_screen:ci wallpad_screen
+      - name: 이미지 안에 APK 가 들어갔는지
+        run: docker run --rm --entrypoint sh wallpad_screen:ci -c 'ls -l /apk && cat /apk/wallpad-screen.apk.version && python3 -c "import screen.main"'

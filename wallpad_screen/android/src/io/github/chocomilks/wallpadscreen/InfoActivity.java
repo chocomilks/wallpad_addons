@@ -1,0 +1,393 @@
+package io.github.chocomilks.wallpadscreen;
+
+import android.app.Activity;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.lang.ref.WeakReference;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+
+/**
+ * 대기 정보 화면 (1024×552 — 아래 48px 는 안드로이드 시스템 바).
+ *   ┌ 시계·날씨 ───────────┬ 엘리베이터 ──────┐
+ *   │                      │  층수 ▼  [호출]   │
+ *   ├ 검침 5칸 ────────────┴──────────────────┤
+ *   └ 공과금 합계 · 연결 상태 · [월패드 메뉴] ─┘
+ * 닫히는 경우: 월패드 메뉴/뒤로, 홈 버튼 등으로 가려짐(onStop), 화면 꺼짐.
+ */
+public final class InfoActivity extends Activity implements Model.Listener {
+    private static WeakReference<InfoActivity> current = new WeakReference<InfoActivity>(null);
+
+    static final int BG = Color.rgb(14, 16, 19);
+    static final int CARD = Color.rgb(28, 31, 36);
+    static final int TILE = Color.rgb(36, 40, 46);
+    static final int TEXT = Color.rgb(236, 237, 238);
+    static final int SUB = Color.rgb(154, 160, 166);
+    static final int ACCENT = Color.rgb(77, 163, 255);
+    static final int UP = Color.rgb(255, 122, 122);
+    static final int DOWN = Color.rgb(91, 209, 139);
+    static final int OK = Color.rgb(91, 209, 139);
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final SimpleDateFormat timeFmt = new SimpleDateFormat("HH:mm", Locale.KOREA);
+    private final SimpleDateFormat dateFmt = new SimpleDateFormat("M월 d일 EEEE", Locale.KOREA);
+
+    private TextView clock, date, temp, cond, hilo, days;
+    private TextView evFloor, evDir, evLabel;
+    private Button evCall;
+    private final TextView[][] tiles = new TextView[5][3];
+    private final LinearLayout[] tileBoxes = new LinearLayout[5];
+    private TextView footer, status;
+    private int pendingCmd = -1;
+    private String pendingNote = null;
+
+    static void closeIfOpen() {
+        InfoActivity a = current.get();
+        if (a != null && !a.isFinishing()) {
+            a.finish();
+        }
+    }
+
+    static void onAck(int id, boolean ok, String msg) {
+        InfoActivity a = current.get();
+        if (a != null && id == a.pendingCmd) {
+            a.pendingCmd = -1;
+            a.pendingNote = ok ? null : (msg != null && msg.length() > 0 ? msg : "호출 실패");
+            a.render();
+        }
+    }
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        setContentView(build());
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        current = new WeakReference<InfoActivity>(this);
+        Model.addListener(this);
+        ScreenService s = ScreenService.get();
+        if (s != null) {
+            s.setVisible(true);
+        }
+        render();
+        tick.run();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        main.removeCallbacks(tick);
+        Model.removeListener(this);
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        ScreenService s = ScreenService.get();
+        if (s != null) {
+            s.setVisible(false);
+        }
+        // 홈 버튼·코맥스 통화 화면 등으로 가려지면 그대로 닫는다(뒤에 남았다가 엉뚱할 때 나타나지 않게).
+        finish();
+    }
+
+    @Override
+    public void onModelChanged() {
+        render();
+    }
+
+    private final Runnable tick = new Runnable() {
+        @Override
+        public void run() {
+            Date now = new Date();
+            clock.setText(timeFmt.format(now));
+            date.setText(dateFmt.format(now));
+            renderStatus();
+            main.postDelayed(this, 1000);
+        }
+    };
+
+    // ---------- 그리기 ----------
+
+    private void render() {
+        JSONObject w = Model.section("weather");
+        temp.setText(w.optString("temp", "—"));
+        cond.setText(w.optString("cond", ""));
+        hilo.setText(w.optString("hilo", ""));
+        JSONArray d = w.optJSONArray("days");
+        StringBuilder sb = new StringBuilder();
+        if (d != null) {
+            for (int i = 0; i < d.length(); i++) {
+                JSONObject o = d.optJSONObject(i);
+                if (o == null) {
+                    continue;
+                }
+                if (sb.length() > 0) {
+                    sb.append("     ");
+                }
+                sb.append(o.optString("d")).append("  ").append(o.optString("t"));
+            }
+        }
+        days.setText(sb.toString());
+
+        JSONObject ev = Model.section("ev");
+        evFloor.setText(ev.optString("floor", "—"));
+        String dir = ev.optString("dir", "stop");
+        evDir.setText("up".equals(dir) ? "▲" : "down".equals(dir) ? "▼" : "");
+        evLabel.setText(ev.optString("label", ""));
+        String call = ev.optString("call", "idle");
+        if (pendingCmd > 0) {
+            evCall.setText("호출 요청…");
+        } else if ("calling".equals(call)) {
+            evCall.setText("호출 중…");
+        } else if (ev.optBoolean("arrived")) {
+            evCall.setText("도착");
+        } else if ("failed".equals(call) || pendingNote != null) {
+            evCall.setText("호출 실패 · 다시");
+        } else {
+            evCall.setText("호출");
+        }
+        if (ev.optBoolean("keep_on")) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+
+        JSONObject m = Model.section("meter");
+        JSONArray ts = m.optJSONArray("tiles");
+        for (int i = 0; i < tiles.length; i++) {
+            JSONObject t = ts != null ? ts.optJSONObject(i) : null;
+            tileBoxes[i].setVisibility(t == null ? View.INVISIBLE : View.VISIBLE);
+            if (t == null) {
+                continue;
+            }
+            tiles[i][0].setText(t.optString("name"));
+            tiles[i][1].setText(t.optString("value", "—"));
+            String delta = t.optString("delta", "");
+            String sub = t.optString("sub", "");
+            tiles[i][2].setText(delta.length() > 0 ? delta + " · " + sub : sub);
+            String trend = t.optString("trend", "flat");
+            tiles[i][2].setTextColor("up".equals(trend) ? UP : "down".equals(trend) ? DOWN : SUB);
+        }
+        footer.setText(m.optString("footer", ""));
+        renderStatus();
+    }
+
+    private void renderStatus() {
+        if (Model.isLive()) {
+            status.setText("● 연결됨");
+            status.setTextColor(OK);
+        } else {
+            status.setText("● 연결 끊김");
+            status.setTextColor(SUB);
+        }
+    }
+
+    // ---------- 레이아웃 (리소스 없이 코드로; 160dpi 라 dp == px) ----------
+
+    private View build() {
+        LinearLayout root = col();
+        root.setBackgroundColor(BG);
+        root.setPadding(14, 14, 14, 10);
+
+        LinearLayout top = row();
+        root.addView(top, lp(-1, 0, 1f));
+
+        // 왼쪽: 시계·날씨
+        LinearLayout left = card();
+        top.addView(left, lpW(1.35f, 0, 0, 10, 0));
+        clock = text(84, TEXT, true);
+        date = text(20, SUB, false);
+        left.addView(clock);
+        left.addView(date);
+        left.addView(new View(this), lp(-1, 0, 1f));
+        LinearLayout wrow = row();
+        wrow.setGravity(Gravity.BOTTOM);
+        temp = text(52, TEXT, true);
+        cond = text(22, SUB, false);
+        cond.setPadding(14, 0, 0, 10);
+        wrow.addView(temp);
+        wrow.addView(cond);
+        left.addView(wrow);
+        hilo = text(18, SUB, false);
+        days = text(17, SUB, false);
+        days.setPadding(0, 10, 0, 0);
+        left.addView(hilo);
+        left.addView(days);
+
+        // 오른쪽: 엘리베이터
+        LinearLayout right = card();
+        top.addView(right, lpW(1f, 0, 0, 0, 0));
+        right.addView(text(18, SUB, false, "엘리베이터"));
+        LinearLayout frow = row();
+        frow.setGravity(Gravity.CENTER);
+        evFloor = text(110, TEXT, true);
+        evDir = text(48, ACCENT, false);
+        evDir.setPadding(12, 0, 0, 0);
+        frow.addView(evFloor);
+        frow.addView(evDir);
+        right.addView(frow, lp(-1, 0, 1f));
+        evLabel = text(18, SUB, false);
+        evLabel.setGravity(Gravity.CENTER);
+        right.addView(evLabel, lp(-1, -2, 0));
+        evCall = new Button(this);
+        evCall.setTextSize(TypedValue.COMPLEX_UNIT_PX, 24);
+        evCall.setTextColor(TEXT);
+        evCall.setBackgroundDrawable(round(Color.rgb(46, 74, 110), 10));
+        evCall.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                callElevator();
+            }
+        });
+        LinearLayout.LayoutParams clp = lp(-1, 64, 0);
+        clp.topMargin = 10;
+        right.addView(evCall, clp);
+
+        // 검침 5칸
+        LinearLayout meter = row();
+        LinearLayout.LayoutParams mlp = lp(-1, 96, 0);
+        mlp.topMargin = 10;
+        root.addView(meter, mlp);
+        for (int i = 0; i < 5; i++) {
+            LinearLayout t = col();
+            t.setBackgroundDrawable(round(TILE, 10));
+            t.setPadding(14, 8, 10, 8);
+            tiles[i][0] = text(15, SUB, false);
+            tiles[i][1] = text(24, TEXT, true);
+            tiles[i][2] = text(15, SUB, false);
+            t.addView(tiles[i][0]);
+            t.addView(tiles[i][1]);
+            t.addView(tiles[i][2]);
+            tileBoxes[i] = t;
+            meter.addView(t, lpW(1f, 0, 0, i < 4 ? 8 : 0, 0));
+        }
+
+        // 아래 줄
+        LinearLayout foot = row();
+        foot.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams flp = lp(-1, 48, 0);
+        flp.topMargin = 8;
+        root.addView(foot, flp);
+        footer = text(17, SUB, false);
+        foot.addView(footer, lp(0, -2, 1f));
+        status = text(16, SUB, false);
+        status.setPadding(0, 0, 16, 0);
+        foot.addView(status);
+        Button menu = new Button(this);
+        menu.setText("월패드 메뉴");
+        menu.setTextSize(TypedValue.COMPLEX_UNIT_PX, 18);
+        menu.setTextColor(TEXT);
+        menu.setBackgroundDrawable(round(TILE, 8));
+        menu.setPadding(22, 0, 22, 0);
+        menu.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                finish();
+            }
+        });
+        foot.addView(menu, lp(-2, 44, 0));
+        return root;
+    }
+
+    private void callElevator() {
+        if (pendingCmd > 0) {
+            return;
+        }
+        ScreenService s = ScreenService.get();
+        int id = s == null ? -1 : s.sendCmd("ev_call");
+        if (id < 0) {
+            pendingNote = "연결 안 됨";
+            evCall.setText("연결 안 됨");
+            return;
+        }
+        pendingCmd = id;
+        pendingNote = null;
+        render();
+        final int mine = id;
+        main.postDelayed(new Runnable() { // 응답이 안 오면 10초 뒤 풀기
+            @Override
+            public void run() {
+                if (pendingCmd == mine) {
+                    pendingCmd = -1;
+                    pendingNote = "응답 없음";
+                    render();
+                }
+            }
+        }, 10_000);
+    }
+
+    private LinearLayout row() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.HORIZONTAL);
+        return l;
+    }
+
+    private LinearLayout col() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        return l;
+    }
+
+    private LinearLayout card() {
+        LinearLayout l = col();
+        l.setBackgroundDrawable(round(CARD, 14));
+        l.setPadding(22, 16, 22, 18);
+        return l;
+    }
+
+    private TextView text(int px, int color, boolean light) {
+        TextView t = new TextView(this);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_PX, px);
+        t.setTextColor(color);
+        t.setSingleLine(true);
+        t.setIncludeFontPadding(false);
+        if (light) {
+            t.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+        }
+        return t;
+    }
+
+    private TextView text(int px, int color, boolean light, String s) {
+        TextView t = text(px, color, light);
+        t.setText(s);
+        return t;
+    }
+
+    private static GradientDrawable round(int color, int radius) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(radius);
+        return g;
+    }
+
+    private static LinearLayout.LayoutParams lp(int w, int h, float weight) {
+        return new LinearLayout.LayoutParams(w, h, weight);
+    }
+
+    private static LinearLayout.LayoutParams lpW(float weight, int l, int t, int r, int b) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -1, weight);
+        p.setMargins(l, t, r, b);
+        return p;
+    }
+}

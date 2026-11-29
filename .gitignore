@@ -4,3 +4,4 @@
 .gist-cache
 __pycache__/
 *.pyc
+wallpad_screen/android/build/

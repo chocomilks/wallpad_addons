@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 월패드 대기화면 (코맥스 CDP-1020CB, Android 4.2 / API 17).
+     versionCode/versionName 은 build.sh 가 VERSION 파일에서 넣는다. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.chocomilks.wallpadscreen">
+
+    <uses-sdk android:minSdkVersion="17" android:targetSdkVersion="17" />
+
+    <!-- 127.0.0.1 소켓 서버 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 맨 앞 화면이 코맥스 런처인지 확인 -->
+    <uses-permission android:name="android.permission.GET_TASKS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <application
+        android:label="월패드 대기화면"
+        android:allowBackup="false"
+        android:hardwareAccelerated="true">
+
+        <!-- 애드온은 adb(root 셸)로 am startservice 하므로 외부 공개 불필요 -->
+        <service
+            android:name=".ScreenService"
+            android:exported="false" />
+
+        <receiver android:name=".BootReceiver">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 최근 앱 목록에 안 나오고, 코맥스 작업과 섞이지 않게 별도 task -->
+        <activity
+            android:name=".InfoActivity"
+            android:theme="@android:style/Theme.Holo.NoActionBar.Fullscreen"
+            android:screenOrientation="landscape"
+            android:launchMode="singleTask"
+            android:taskAffinity="io.github.chocomilks.wallpadscreen.info"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="false" />
+    </application>
+</manifest>
