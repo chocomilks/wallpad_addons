@@ -18,6 +18,7 @@ CONDITIONS = {
 METER_ORDER = [("elec", "전기"), ("heating", "난방"), ("hotwater", "온수"), ("water", "수도"), ("gas", "가스")]
 UNITS = {"m3": "㎥", "m³": "㎥"}
 TREND_PCT = 3.0  # 이 정도 이상 늘거나 줄어야 색을 입힌다
+RATIO_HIDE = 20.0  # 지난달의 이 배수 이상이면 지난달이 너무 적은 것 → 증감 표시 안 함
 ARRIVED_SHOW_S = 60  # 도착 표시 유지 시간
 
 State = dict  # HA 상태 객체: {"state": str, "attributes": {...}, "last_changed": iso}
@@ -51,10 +52,10 @@ def _local(iso: str, tz) -> datetime | None:
 
 def weather(st: State | None, forecast: list[dict] | None, now: datetime) -> dict:
     if not _ok(st):
-        return {"temp": "—", "cond": "날씨 정보 없음", "hilo": "", "days": []}
+        return {"temp": "—", "cond": "날씨 정보 없음", "icon": "", "hilo": "", "days": []}
     a = st.get("attributes", {})
     out = {"temp": _deg(a.get("temperature")), "cond": CONDITIONS.get(st["state"], st["state"]),
-           "hilo": "", "days": []}
+           "icon": st["state"], "hilo": "", "days": []}
     tz = now.tzinfo or timezone(timedelta(hours=9))
     today = now.date()
     days = []
@@ -72,7 +73,7 @@ def weather(st: State | None, forecast: list[dict] | None, now: datetime) -> dic
                 parts.append(f"강수 {pr:g}mm")
             out["hilo"] = " · ".join(parts)
         elif dt.date() > today and len(days) < 3:
-            days.append({"d": WEEKDAYS[dt.weekday()],
+            days.append({"d": WEEKDAYS[dt.weekday()], "icon": f.get("condition") or "",
                          "t": f"{_deg(f.get('temperature'))} / {_deg(f.get('templow'))}"})
     out["days"] = days
     return out
@@ -128,6 +129,24 @@ def won_short(v) -> str:
     return f"{f:,.0f}원"
 
 
+def delta(prev: float | None, proj: float | None) -> tuple[str, str]:
+    """월말 예상 vs 지난달 → (문구, up/down/flat).
+
+    두 배 이상이면 % 대신 '지난달의 N배' (난방처럼 계절 따라 확 늘 때 +842% 같은 숫자를 피함),
+    지난달이 너무 적어 RATIO_HIDE 배를 넘으면 비교가 무의미하므로 빈칸."""
+    if not prev or proj is None or prev <= 0:
+        return "", "flat"
+    ratio = proj / prev
+    if ratio >= RATIO_HIDE:
+        return "", "flat"
+    if ratio >= 2:
+        n = f"{ratio:.1f}".rstrip("0").rstrip(".") if ratio < 10 else f"{ratio:.0f}"
+        return f"지난달의 {n}배", "up"
+    pct = (ratio - 1) * 100
+    trend = "up" if pct >= TREND_PCT else "down" if pct <= -TREND_PCT else "flat"
+    return f"{pct:+.0f}%", trend
+
+
 def meter(states: dict[str, State], prefix: str) -> dict:
     tiles = []
     for key, name in METER_ORDER:
@@ -141,11 +160,7 @@ def meter(states: dict[str, State], prefix: str) -> dict:
         tile = {"name": a.get("name") or name,
                 "value": "—" if month is None else f"{_amount(month)} {unit}".strip(),
                 "delta": "", "trend": "flat", "sub": ""}
-        prev, proj = _num(a.get("prev_month")), _num(a.get("projected"))
-        if prev and proj is not None and prev > 0:
-            pct = (proj / prev - 1) * 100
-            tile["delta"] = f"{pct:+.0f}%"
-            tile["trend"] = "up" if pct >= TREND_PCT else "down" if pct <= -TREND_PCT else "flat"
+        tile["delta"], tile["trend"] = delta(_num(a.get("prev_month")), _num(a.get("projected")))
         pc = _num(a.get("projected_cost"))
         if pc is not None:
             tile["sub"] = f"예상 {won_short(pc)}"

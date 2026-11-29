@@ -26,7 +26,7 @@ import java.util.Locale;
 /**
  * 대기 정보 화면 (1024×552 — 아래 48px 는 안드로이드 시스템 바).
  *   ┌ 시계·날씨 ───────────┬ 엘리베이터 ──────┐
- *   │                      │  층수 ▼  [호출]   │
+ *   │ 시계 / 날씨 / 3일    │  층수 ˅˅˅ [호출]  │
  *   ├ 검침 5칸 ────────────┴──────────────────┤
  *   └ 공과금 합계 · 연결 상태 · [월패드 메뉴] ─┘
  * 닫히는 경우: 월패드 메뉴/뒤로, 홈 버튼 등으로 가려짐(onStop), 화면 꺼짐.
@@ -43,13 +43,25 @@ public final class InfoActivity extends Activity implements Model.Listener {
     static final int UP = Color.rgb(255, 122, 122);
     static final int DOWN = Color.rgb(91, 209, 139);
     static final int OK = Color.rgb(91, 209, 139);
+    static final int MOVING = Color.rgb(126, 200, 255);
+    static final int ARRIVED = Color.rgb(124, 220, 140);
+    static final int FAILED = Color.rgb(255, 112, 92);
+    static final int BTN = Color.rgb(46, 74, 110);
+    static final int BTN_CALLING = Color.rgb(112, 76, 24);
+    static final int BTN_FAILED = Color.rgb(112, 42, 34);
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final SimpleDateFormat timeFmt = new SimpleDateFormat("HH:mm", Locale.KOREA);
     private final SimpleDateFormat dateFmt = new SimpleDateFormat("M월 d일 EEEE", Locale.KOREA);
 
-    private TextView clock, date, temp, cond, hilo, days;
-    private TextView evFloor, evDir, evLabel;
+    private TextView clock, date, temp, cond, hilo;
+    private WeatherIcon wIcon;
+    private final TextView[][] dayCells = new TextView[3][2];
+    private final WeatherIcon[] dayIcons = new WeatherIcon[3];
+    private final LinearLayout[] dayBoxes = new LinearLayout[3];
+    private FloorView evFloor;
+    private ChevronView evDir;
+    private TextView evLabel;
     private Button evCall;
     private final TextView[][] tiles = new TextView[5][3];
     private final LinearLayout[] tileBoxes = new LinearLayout[5];
@@ -134,39 +146,45 @@ public final class InfoActivity extends Activity implements Model.Listener {
         temp.setText(w.optString("temp", "—"));
         cond.setText(w.optString("cond", ""));
         hilo.setText(w.optString("hilo", ""));
+        wIcon.setKind(w.optString("icon"));
         JSONArray d = w.optJSONArray("days");
-        StringBuilder sb = new StringBuilder();
-        if (d != null) {
-            for (int i = 0; i < d.length(); i++) {
-                JSONObject o = d.optJSONObject(i);
-                if (o == null) {
-                    continue;
-                }
-                if (sb.length() > 0) {
-                    sb.append("     ");
-                }
-                sb.append(o.optString("d")).append("  ").append(o.optString("t"));
+        for (int i = 0; i < dayBoxes.length; i++) {
+            JSONObject o = d != null ? d.optJSONObject(i) : null;
+            dayBoxes[i].setVisibility(o == null ? View.INVISIBLE : View.VISIBLE);
+            if (o == null) {
+                continue;
             }
+            dayCells[i][0].setText(o.optString("d"));
+            dayCells[i][1].setText(o.optString("t"));
+            dayIcons[i].setKind(o.optString("icon"));
         }
-        days.setText(sb.toString());
 
         JSONObject ev = Model.section("ev");
-        evFloor.setText(ev.optString("floor", "—"));
         String dir = ev.optString("dir", "stop");
-        evDir.setText("up".equals(dir) ? "▲" : "down".equals(dir) ? "▼" : "");
-        evLabel.setText(ev.optString("label", ""));
         String call = ev.optString("call", "idle");
+        boolean arrived = ev.optBoolean("arrived");
+        int floorColor = "failed".equals(call) ? FAILED : arrived ? ARRIVED
+                : ("up".equals(dir) || "down".equals(dir)) ? MOVING : TEXT;
+        evFloor.setColor(floorColor);
+        evFloor.setFloor(ev.optString("floor", "—"), dir);
+        evDir.setColor(MOVING);
+        evDir.setDirection(dir);
+        evLabel.setText(ev.optString("label", ""));
+        int btn = BTN;
         if (pendingCmd > 0) {
             evCall.setText("호출 요청…");
         } else if ("calling".equals(call)) {
             evCall.setText("호출 중…");
-        } else if (ev.optBoolean("arrived")) {
+            btn = BTN_CALLING;
+        } else if (arrived) {
             evCall.setText("도착");
         } else if ("failed".equals(call) || pendingNote != null) {
             evCall.setText("호출 실패 · 다시");
+            btn = BTN_FAILED;
         } else {
             evCall.setText("호출");
         }
+        evCall.setBackgroundDrawable(round(btn, 10));
         if (ev.optBoolean("keep_on")) {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         } else {
@@ -213,7 +231,7 @@ public final class InfoActivity extends Activity implements Model.Listener {
         LinearLayout top = row();
         root.addView(top, lp(-1, 0, 1f));
 
-        // 왼쪽: 시계·날씨
+        // 왼쪽: 시계 / 현재 날씨 / 3일 예보
         LinearLayout left = card();
         top.addView(left, lpW(1.35f, 0, 0, 10, 0));
         clock = text(84, TEXT, true);
@@ -222,18 +240,43 @@ public final class InfoActivity extends Activity implements Model.Listener {
         left.addView(date);
         left.addView(new View(this), lp(-1, 0, 1f));
         LinearLayout wrow = row();
-        wrow.setGravity(Gravity.BOTTOM);
-        temp = text(52, TEXT, true);
-        cond = text(22, SUB, false);
-        cond.setPadding(14, 0, 0, 10);
-        wrow.addView(temp);
-        wrow.addView(cond);
-        left.addView(wrow);
+        wrow.setGravity(Gravity.CENTER_VERTICAL);
+        wIcon = new WeatherIcon(this, CARD);
+        wrow.addView(wIcon, lp(92, 92, 0));
+        LinearLayout wcol = col();
+        wcol.setPadding(16, 0, 0, 0);
+        LinearLayout trow = row();
+        trow.setGravity(Gravity.BOTTOM);
+        temp = text(58, TEXT, true);
+        cond = text(24, SUB, false);
+        cond.setPadding(14, 0, 0, 8);
+        trow.addView(temp);
+        trow.addView(cond);
+        wcol.addView(trow);
         hilo = text(18, SUB, false);
-        days = text(17, SUB, false);
-        days.setPadding(0, 10, 0, 0);
-        left.addView(hilo);
-        left.addView(days);
+        hilo.setPadding(2, 6, 0, 0);
+        wcol.addView(hilo);
+        wrow.addView(wcol, lp(0, -2, 1f));
+        left.addView(wrow);
+        left.addView(new View(this), lp(-1, 0, 1f));
+        LinearLayout drow = row();
+        for (int i = 0; i < 3; i++) {
+            LinearLayout cell = col();
+            cell.setGravity(Gravity.CENTER_HORIZONTAL);
+            cell.setBackgroundDrawable(round(TILE, 10));
+            cell.setPadding(6, 6, 6, 8);
+            dayCells[i][0] = text(16, SUB, false);
+            dayIcons[i] = new WeatherIcon(this, TILE);
+            dayCells[i][1] = text(17, TEXT, false);
+            cell.addView(dayCells[i][0]);
+            cell.addView(dayIcons[i], lp(38, 38, 0));
+            cell.addView(dayCells[i][1]);
+            dayBoxes[i] = cell;
+            LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(0, -2, 1f);
+            dl.setMargins(0, 0, i < 2 ? 8 : 0, 0);
+            drow.addView(cell, dl);
+        }
+        left.addView(drow);
 
         // 오른쪽: 엘리베이터
         LinearLayout right = card();
@@ -241,11 +284,12 @@ public final class InfoActivity extends Activity implements Model.Listener {
         right.addView(text(18, SUB, false, "엘리베이터"));
         LinearLayout frow = row();
         frow.setGravity(Gravity.CENTER);
-        evFloor = text(110, TEXT, true);
-        evDir = text(48, ACCENT, false);
-        evDir.setPadding(12, 0, 0, 0);
-        frow.addView(evFloor);
-        frow.addView(evDir);
+        evFloor = new FloorView(this, 150);
+        evDir = new ChevronView(this);
+        frow.addView(evFloor, lp(210, -1, 0));
+        LinearLayout.LayoutParams dlp = lp(46, 118, 0);
+        dlp.leftMargin = 4;
+        frow.addView(evDir, dlp);
         right.addView(frow, lp(-1, 0, 1f));
         evLabel = text(18, SUB, false);
         evLabel.setGravity(Gravity.CENTER);
@@ -253,7 +297,7 @@ public final class InfoActivity extends Activity implements Model.Listener {
         evCall = new Button(this);
         evCall.setTextSize(TypedValue.COMPLEX_UNIT_PX, 24);
         evCall.setTextColor(TEXT);
-        evCall.setBackgroundDrawable(round(Color.rgb(46, 74, 110), 10));
+        evCall.setBackgroundDrawable(round(BTN, 10));
         evCall.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
