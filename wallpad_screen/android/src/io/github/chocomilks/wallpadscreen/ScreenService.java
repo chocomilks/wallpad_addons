@@ -11,6 +11,7 @@ import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.util.Log;
 
 import org.json.JSONObject;
@@ -18,7 +19,11 @@ import org.json.JSONObject;
 import java.util.List;
 
 /**
- * 상주 서비스: ① 127.0.0.1 소켓 서버(LinkServer) ② 화면 켜짐 감지 → 코맥스 런처 위에 InfoActivity 띄우기.
+ * 상주 서비스: ① 127.0.0.1 소켓 서버(LinkServer) ② 코맥스 런처 위에 InfoActivity 띄우기.
+ *   - 화면 꺼짐 1초 뒤 맨 앞이 런처면 꺼진 채로 미리 띄워 둔다 → 켜는 순간 바로 보임(깜빡임·지연 없음)
+ *   - 미리 못 띄운 경우(코맥스가 꺼질 때 런처를 앞으로 가져오는 등)만 켜짐 0.6초 뒤 띄운다(예전 방식)
+ *   - 벨·통화로 켜지면 코맥스 통화 화면이 위로 올라오고 InfoActivity 는 가려지는 순간 닫힌다
+ * 애드온에 보내는 visible = 화면 켜짐 && InfoActivity 가 맨 앞 (꺼진 채 미리 띄운 동안엔 엘베 폴링 안 함)
  *
  * 애드온이 adb 로 시작한다:
  *   am startservice -n io.github.chocomilks.wallpadscreen/.ScreenService --es token XXX [--es home pkg/cls]
@@ -27,8 +32,10 @@ import java.util.List;
 public final class ScreenService extends Service implements LinkServer.Handler {
     static final String TAG = LinkServer.TAG;
     static final String DEFAULT_HOME = "com.commax.launcher/com.commax.launcher2.Launcher";
-    /** 화면 켜짐 직후 바로 띄우지 않고 기다린다(벨·통화로 켜진 경우 코맥스 화면이 먼저 올라오도록). */
+    /** (예비 경로) 화면 켜짐 직후 바로 띄우지 않고 기다린다(벨·통화로 켜진 경우 코맥스 화면이 먼저 올라오도록). */
     private static final long SHOW_DELAY_MS = 600;
+    /** 화면 꺼짐 뒤 미리 띄우기까지 대기 (코맥스가 꺼질 때 하는 화면 정리가 끝나도록) */
+    private static final long PREARM_DELAY_MS = 1000;
 
     private static ScreenService instance;
 
@@ -36,6 +43,7 @@ public final class ScreenService extends Service implements LinkServer.Handler {
     private LinkServer link;
     private SharedPreferences prefs;
     private volatile boolean visible = false;
+    private boolean screenOn = true;
     private int cmdSeq = 0;
 
     static ScreenService get() {
@@ -47,33 +55,78 @@ public final class ScreenService extends Service implements LinkServer.Handler {
         public void onReceive(Context c, Intent i) {
             String a = i.getAction();
             if (Intent.ACTION_SCREEN_ON.equals(a)) {
-                main.removeCallbacks(maybeShow);
-                main.postDelayed(maybeShow, SHOW_DELAY_MS);
+                screenOn = true;
+                main.removeCallbacks(prearm);
+                if (InfoActivity.isOpen()) {
+                    if (!Model.worthShowing()) {
+                        Log.i(TAG, "screen on: prearmed but no recent data, close");
+                        InfoActivity.closeIfOpen();
+                    }
+                } else {
+                    main.removeCallbacks(maybeShow);
+                    main.postDelayed(maybeShow, SHOW_DELAY_MS);
+                }
+                updateVisible();
             } else if (Intent.ACTION_SCREEN_OFF.equals(a)) {
+                screenOn = false;
                 main.removeCallbacks(maybeShow);
-                InfoActivity.closeIfOpen();
+                updateVisible();
+                main.removeCallbacks(prearm);
+                main.postDelayed(prearm, PREARM_DELAY_MS);
             }
+        }
+    };
+
+    /** 화면이 꺼진 동안 맨 앞이 런처면 미리 띄워 둔다. */
+    private final Runnable prearm = new Runnable() {
+        @Override
+        public void run() {
+            if (screenOn || InfoActivity.isOpen() || !Model.worthShowing()) {
+                return;
+            }
+            if (!isHomeOnTop()) {
+                Log.i(TAG, "prearm: top is not home, skip");
+                return;
+            }
+            Log.i(TAG, "prearm: open info screen while screen off");
+            open();
         }
     };
 
     private final Runnable maybeShow = new Runnable() {
         @Override
         public void run() {
+            if (InfoActivity.isOpen()) {
+                return;
+            }
             if (!Model.worthShowing()) {
                 Log.i(TAG, "screen on: no recent data, keep stock screen");
                 return;
             }
-            String top = topActivity();
-            String home = prefs.getString("home", DEFAULT_HOME);
-            if (top == null || !top.equals(home)) {
-                Log.i(TAG, "screen on: top=" + top + " (not home), skip");
+            if (!isHomeOnTop()) {
+                Log.i(TAG, "screen on: top is not home, skip");
                 return;
             }
-            Intent i = new Intent(ScreenService.this, InfoActivity.class);
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
-            startActivity(i);
+            open();
         }
     };
+
+    private void open() {
+        Intent i = new Intent(this, InfoActivity.class);
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+        startActivity(i);
+    }
+
+    private boolean isHomeOnTop() {
+        String top = topActivity();
+        return top != null && top.equals(prefs.getString("home", DEFAULT_HOME));
+    }
+
+    @SuppressWarnings("deprecation")
+    static boolean screenIsOn(Context c) {
+        PowerManager pm = (PowerManager) c.getSystemService(POWER_SERVICE);
+        return pm == null || pm.isScreenOn();
+    }
 
     @Override
     public void onCreate() {
@@ -84,6 +137,7 @@ public final class ScreenService extends Service implements LinkServer.Handler {
         f.addAction(Intent.ACTION_SCREEN_ON);
         f.addAction(Intent.ACTION_SCREEN_OFF);
         registerReceiver(screenReceiver, f); // SCREEN_ON/OFF 는 매니페스트 등록이 안 되므로 여기서
+        screenOn = screenIsOn(this);
         link = new LinkServer(this);
         new Thread(link, "ws-server").start();
         Log.i(TAG, "service created");
@@ -109,6 +163,8 @@ public final class ScreenService extends Service implements LinkServer.Handler {
     @Override
     public void onDestroy() {
         instance = null;
+        main.removeCallbacks(prearm);
+        main.removeCallbacks(maybeShow);
         unregisterReceiver(screenReceiver);
         if (link != null) {
             link.stop();
@@ -123,10 +179,16 @@ public final class ScreenService extends Service implements LinkServer.Handler {
 
     // ---------- InfoActivity 에서 부르는 것 ----------
 
-    void setVisible(boolean on) {
-        visible = on;
+    /** 화면 켜짐·InfoActivity 상태가 바뀔 때마다 불린다. 바뀐 경우에만 애드온에 알린다. */
+    void updateVisible() {
+        boolean v = screenOn && InfoActivity.isShowing();
+        if (v == visible) {
+            return;
+        }
+        visible = v;
+        Log.i(TAG, "visible " + v);
         try {
-            link.send(new JSONObject().put("t", "visible").put("on", on));
+            link.send(new JSONObject().put("t", "visible").put("on", v));
         } catch (Exception ignored) {
         }
     }

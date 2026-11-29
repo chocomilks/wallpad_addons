@@ -29,7 +29,9 @@ import java.util.Locale;
  *   │ 시계 / 날씨 / 3일    │  층수 ˅˅˅ [호출]  │
  *   ├ 검침 5칸 ────────────┴──────────────────┤
  *   └ 공과금 합계 · 연결 상태 · [월패드 메뉴] ─┘
- * 닫히는 경우: 월패드 메뉴/뒤로, 홈 버튼 등으로 가려짐(onStop), 화면 꺼짐.
+ * 화면이 꺼질 때 미리 띄워 두므로(ScreenService.prearm) 켜자마자 이 화면이 보인다.
+ * 닫히는 경우: 월패드 메뉴/뒤로, 화면이 켜진 상태에서 홈·코맥스 통화 화면 등에 가려짐(onStop).
+ * 화면 꺼짐으로 인한 onStop 에서는 닫지 않는다(다음에 켤 때 그대로 보이도록).
  */
 public final class InfoActivity extends Activity implements Model.Listener {
     private static WeakReference<InfoActivity> current = new WeakReference<InfoActivity>(null);
@@ -69,11 +71,25 @@ public final class InfoActivity extends Activity implements Model.Listener {
     private int pendingCmd = -1;
     private String pendingNote = null;
 
+    private boolean resumed = false;
+
     static void closeIfOpen() {
         InfoActivity a = current.get();
         if (a != null && !a.isFinishing()) {
             a.finish();
         }
+    }
+
+    /** 열려 있음(화면 꺼진 채 미리 띄워 둔 것 포함) */
+    static boolean isOpen() {
+        InfoActivity a = current.get();
+        return a != null && !a.isFinishing();
+    }
+
+    /** 맨 앞에서 동작 중(onResume~onPause). 실제로 보이는지는 화면 켜짐까지 봐야 함 → ScreenService.updateVisible */
+    static boolean isShowing() {
+        InfoActivity a = current.get();
+        return a != null && !a.isFinishing() && a.resumed;
     }
 
     static void onAck(int id, boolean ok, String msg) {
@@ -88,6 +104,7 @@ public final class InfoActivity extends Activity implements Model.Listener {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        current = new WeakReference<InfoActivity>(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         setContentView(build());
     }
@@ -96,31 +113,46 @@ public final class InfoActivity extends Activity implements Model.Listener {
     protected void onResume() {
         super.onResume();
         current = new WeakReference<InfoActivity>(this);
+        resumed = true;
         Model.addListener(this);
-        ScreenService s = ScreenService.get();
-        if (s != null) {
-            s.setVisible(true);
-        }
         render();
         tick.run();
+        visibilityChanged();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
+        resumed = false;
         main.removeCallbacks(tick);
         Model.removeListener(this);
+        visibilityChanged();
     }
 
     @Override
     protected void onStop() {
         super.onStop();
+        // 화면이 켜진 채로 가려졌다면(홈 버튼·코맥스 통화 화면 등) 닫는다 — 뒤에 남았다가 엉뚱할 때 나타나지 않게.
+        // 화면이 꺼져서 멈춘 거면 그대로 둔다(다음에 켜면 바로 이 화면).
+        if (ScreenService.screenIsOn(this)) {
+            finish();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (current.get() == this) {
+            current = new WeakReference<InfoActivity>(null);
+        }
+        super.onDestroy();
+        visibilityChanged();
+    }
+
+    private static void visibilityChanged() {
         ScreenService s = ScreenService.get();
         if (s != null) {
-            s.setVisible(false);
+            s.updateVisible();
         }
-        // 홈 버튼·코맥스 통화 화면 등으로 가려지면 그대로 닫는다(뒤에 남았다가 엉뚱할 때 나타나지 않게).
-        finish();
     }
 
     @Override
