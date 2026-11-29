@@ -36,6 +36,7 @@ public final class ScreenService extends Service implements LinkServer.Handler {
     private static final long SHOW_DELAY_MS = 600;
     /** 화면 꺼짐 뒤 미리 띄우기까지 대기 (코맥스가 꺼질 때 하는 화면 정리가 끝나도록) */
     private static final long PREARM_DELAY_MS = 1000;
+    private static final long PREARM_RETRY_MS = 4000;
 
     private static ScreenService instance;
 
@@ -57,12 +58,13 @@ public final class ScreenService extends Service implements LinkServer.Handler {
             if (Intent.ACTION_SCREEN_ON.equals(a)) {
                 screenOn = true;
                 main.removeCallbacks(prearm);
-                if (InfoActivity.isOpen()) {
+                if (isOursOnTop()) {
                     if (!Model.worthShowing()) {
                         Log.i(TAG, "screen on: prearmed but no recent data, close");
                         InfoActivity.closeIfOpen();
                     }
                 } else {
+                    // 미리 띄운 게 없거나, 코맥스가 꺼질 때 런처를 앞으로 가져와 가려진 경우 → 예비 경로
                     main.removeCallbacks(maybeShow);
                     main.postDelayed(maybeShow, SHOW_DELAY_MS);
                 }
@@ -72,23 +74,33 @@ public final class ScreenService extends Service implements LinkServer.Handler {
                 main.removeCallbacks(maybeShow);
                 updateVisible();
                 main.removeCallbacks(prearm);
+                // 코맥스가 꺼진 뒤 조금 늦게 런처를 앞으로 가져올 수 있어 두 번 확인
                 main.postDelayed(prearm, PREARM_DELAY_MS);
+                main.postDelayed(prearm, PREARM_RETRY_MS);
             }
         }
     };
 
-    /** 화면이 꺼진 동안 맨 앞이 런처면 미리 띄워 둔다. */
+    /**
+     * 화면이 꺼진 동안 맨 앞이 런처면 정보 화면을 (다시) 맨 앞으로.
+     * '열려 있는지'가 아니라 '실제로 맨 앞인지'로 판단한다 — 열린 채 런처 뒤로 가려질 수 있기 때문.
+     */
     private final Runnable prearm = new Runnable() {
         @Override
         public void run() {
-            if (screenOn || InfoActivity.isOpen() || !Model.worthShowing()) {
+            if (screenOn || !Model.worthShowing()) {
                 return;
             }
-            if (!isHomeOnTop()) {
-                Log.i(TAG, "prearm: top is not home, skip");
+            String top = topActivity();
+            if (ours().equals(top)) {
+                Log.i(TAG, "prearm: already on top");
                 return;
             }
-            Log.i(TAG, "prearm: open info screen while screen off");
+            if (!home().equals(top)) {
+                Log.i(TAG, "prearm: top=" + top + " (not home), skip");
+                return;
+            }
+            Log.i(TAG, "prearm: bring info screen to front while screen off");
             open();
         }
     };
@@ -96,17 +108,19 @@ public final class ScreenService extends Service implements LinkServer.Handler {
     private final Runnable maybeShow = new Runnable() {
         @Override
         public void run() {
-            if (InfoActivity.isOpen()) {
+            String top = topActivity();
+            if (ours().equals(top)) {
                 return;
             }
             if (!Model.worthShowing()) {
                 Log.i(TAG, "screen on: no recent data, keep stock screen");
                 return;
             }
-            if (!isHomeOnTop()) {
-                Log.i(TAG, "screen on: top is not home, skip");
+            if (!home().equals(top)) {
+                Log.i(TAG, "screen on: top=" + top + " (not home), skip");
                 return;
             }
+            Log.i(TAG, "screen on: show info screen (fallback)");
             open();
         }
     };
@@ -117,9 +131,16 @@ public final class ScreenService extends Service implements LinkServer.Handler {
         startActivity(i);
     }
 
-    private boolean isHomeOnTop() {
-        String top = topActivity();
-        return top != null && top.equals(prefs.getString("home", DEFAULT_HOME));
+    private String home() {
+        return prefs.getString("home", DEFAULT_HOME);
+    }
+
+    private String ours() {
+        return getPackageName() + "/" + InfoActivity.class.getName();
+    }
+
+    private boolean isOursOnTop() {
+        return ours().equals(topActivity());
     }
 
     @SuppressWarnings("deprecation")
