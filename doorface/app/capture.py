@@ -46,10 +46,10 @@ def hangup_script() -> str:
     """#201 모니터링 통화 끊기.
     월패드 '통화' 버튼 신호(ledaction.CONV)는 모니터링 중엔 1번째=응답(양방향 음성), 2번째=끊기.
     통화가 없을 때 보내면 통화 화면을 새로 띄우므로, getRef로 통화 중일 때만 보냄."""
-    conv = "adb shell 'am broadcast -a com.commax.service.system.ledaction.CONV' >/dev/null 2>&1"
+    conv = "adb shell 'am broadcast -a com.commax.service.system.ledaction.CONV' </dev/null >/dev/null 2>&1"
     return "\n".join([
         f"G='{soap_getref_b64()}'",
-        "ref(){ adb shell 'echo '\"$G\"' | busybox base64 -d | busybox nc -w 3 127.0.0.1 %d' "
+        "ref(){ adb shell 'echo '\"$G\"' | busybox base64 -d | busybox nc -w 3 127.0.0.1 %d' </dev/null "
         "| tr -d '\\r' | sed -n 's/.*<out>\\([0-9]*\\)<.*/\\1/p'; }" % CMXMM_PORT,
         'r=$(ref); echo "@@REF0 ${r:-?}"',
         '[ -n "$r" ] || { echo "@@DONE unknown"; exit 0; }',
@@ -71,7 +71,7 @@ def remote_header(warmup: int, call: bool) -> str:
     if call:
         lines.append(
             "adb shell 'am broadcast -a com.commax.sipua.NEW_OUTGOING_CALL "
-            "--es android.intent.extra.PHONE_NUMBER \"#201\"' >/dev/null 2>&1")
+            "--es android.intent.extra.PHONE_NUMBER \"#201\"' </dev/null >/dev/null 2>&1")
         lines.append(f"sleep {int(warmup)}")
     # 월패드 쪽 명령은 작은따옴표로 감싸 망고 셸이 $를 풀지 않게 하고, $REQ만 망고에서 끼워 넣음.
     # cmxmm이 파일을 다 쓸 때까지(크기가 멈출 때까지) 기다린 뒤 base64로 내보냄 — 덜 써진 JPEG 방지.
@@ -86,7 +86,9 @@ def remote_header(warmup: int, call: bool) -> str:
     lines += [
         "cap() {",
         '  echo "@@F $1"',
-        "  adb shell 'echo '\"$REQ\"' | " + wall + "'",
+        # </dev/null: 망고 셸의 입력(애드온이 보내는 다음 명령)을 adb가 읽어 가지 않게 함.
+        # 안 막으면 adb가 입력이 끝나길 기다리느라 프레임마다 3~4초씩 늦어짐
+        "  adb shell 'echo '\"$REQ\"' | " + wall + "' </dev/null",
         '  echo "@@E $1"',
         "}",
         'echo "@@READY"',
@@ -201,9 +203,11 @@ class Capturer:
                         break
                     # 영상이 아직 안 나오는 동안은 바로 다시 요청, 나온 뒤엔 pace만큼 쉼
                     if pace and data[:2] == b"\xff\xd8":
-                        d = pace()
-                        if d > 0:
-                            await asyncio.sleep(d)
+                        # 쉬는 동안에도 0.1초마다 다시 확인 — 방금 프레임에서 얼굴이 잡히면 바로 다음 프레임 요청
+                        d, waited = pace(), 0.0
+                        while waited < d and pace() > 0:
+                            await asyncio.sleep(0.1)
+                            waited += 0.1
                     await send(f"cap {i}\n")
                 elif buf is not None and s:
                     buf.append(s)
