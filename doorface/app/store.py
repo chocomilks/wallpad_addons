@@ -12,7 +12,11 @@ import numpy as np
 
 DEFAULT_SETTINGS = {
     "mango": {"host": "", "port": 22, "user": "root"},
-    "capture": {"warmup": 2, "window_sec": 12, "max_frames": 30,
+    "capture": {"warmup": 2,
+                "window_sec": 12,     # 얼굴이 처음 보인 뒤 판정 창(초)
+                "max_frames": 80,
+                "idle_interval": 1.0,  # 얼굴이 아직 안 보일 때 프레임 사이 쉬는 시간(초)
+                "call_limit": 28,     # 통화 시작부터 최대 촬영 시간(초) — 월패드가 약 30초에 통화를 끊음
                 "hangup": True},   # 스캔 후 #201 통화 끊기 (통화 버튼 신호 2번)
     "match": {
         "thr_phone": 0.50,      # 얼굴+폰 정책 유사도 기준

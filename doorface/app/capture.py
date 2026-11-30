@@ -11,7 +11,7 @@ import glob
 import logging
 import os
 import time
-from typing import AsyncIterator
+from typing import AsyncIterator, Callable
 
 log = logging.getLogger("doorface.capture")
 
@@ -63,7 +63,9 @@ def hangup_script() -> str:
     ]) + "\n"
 
 
-def remote_script(frames: int, warmup: int, call: bool) -> str:
+def remote_header(warmup: int, call: bool) -> str:
+    """망고 셸에 먼저 보내는 부분: 통화 걸기 + 프레임 1장 찍는 함수 cap 정의.
+    이후 애드온이 'cap N' 줄을 하나씩 보내 프레임을 요청함 — 요청 간격을 애드온이 조절할 수 있음."""
     req = soap_request_b64()
     lines = [f"REQ='{req}'"]
     if call:
@@ -82,14 +84,12 @@ def remote_script(frames: int, warmup: int, call: bool) -> str:
         "busybox base64 %s 2>/dev/null; busybox rm -f %s"
     ) % (CMXMM_PORT, f, f, f, f)
     lines += [
-        "i=0",
-        f"while [ $i -lt {int(frames)} ]; do",
-        '  echo "@@F $i"',
+        "cap() {",
+        '  echo "@@F $1"',
         "  adb shell 'echo '\"$REQ\"' | " + wall + "'",
-        '  echo "@@E $i"',
-        "  i=$((i+1))",
-        "done",
-        'echo "@@DONE"',
+        '  echo "@@E $1"',
+        "}",
+        'echo "@@READY"',
     ]
     return "\n".join(lines) + "\n"
 
@@ -149,23 +149,30 @@ class Capturer:
         return {"ok": ok, "detail": text.strip()[-800:]}
 
     # ---------- 프레임 스트림 ----------
-    async def frames(self, n: int, warmup: int, call: bool = True) -> AsyncIterator[dict]:
-        """{"jpg": bytes|None, "status": ok|empty|partial, "cap": 캡처 소요(s), "at": 시작 후 도착(s)}"""
+    async def frames(self, n: int, warmup: int, call: bool = True,
+                     pace: Callable[[], float] | None = None) -> AsyncIterator[dict]:
+        """{"jpg": bytes|None, "status": ok|empty|partial, "cap": 캡처 소요(s), "at": 시작 후 도착(s)}
+        pace(): 다음 프레임을 요청하기 전에 쉴 시간(초). 얼굴이 안 보일 땐 천천히 찍는 데 씀."""
         if self.mock_dir:
-            async for b in self._mock(n, warmup):
+            async for b in self._mock(n, warmup, pace):
                 yield b
             return
         p = await asyncio.create_subprocess_exec(
             *self._ssh_cmd(), stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             limit=4 * 1024 * 1024)
-        p.stdin.write(remote_script(n, warmup, call).encode())
-        await p.stdin.drain()
-        p.stdin.close()
+
+        async def send(text: str):
+            p.stdin.write(text.encode())
+            await p.stdin.drain()
+
         buf: list[str] | None = None
         t0 = time.time()
         tf = t0
+        i = 0
         try:
+            await send(remote_header(warmup, call))
+            await send("cap 0\n")
             while True:
                 line = await asyncio.wait_for(p.stdout.readline(), warmup + 20)
                 if not line:
@@ -189,13 +196,28 @@ class Capturer:
                         yield {**info, "jpg": None, "status": "partial"}
                     else:
                         yield {**info, "jpg": data, "status": "ok"}
-                elif s.startswith("@@DONE"):
-                    break
+                    i += 1
+                    if i >= n:
+                        break
+                    # 영상이 아직 안 나오는 동안은 바로 다시 요청, 나온 뒤엔 pace만큼 쉼
+                    if pace and data[:2] == b"\xff\xd8":
+                        d = pace()
+                        if d > 0:
+                            await asyncio.sleep(d)
+                    await send(f"cap {i}\n")
                 elif buf is not None and s:
                     buf.append(s)
         finally:
+            try:
+                p.stdin.write(b"exit\n")
+                p.stdin.close()
+            except Exception:  # noqa: BLE001
+                pass
             if p.returncode is None:
-                p.kill()
+                try:
+                    await asyncio.wait_for(p.wait(), 3)
+                except asyncio.TimeoutError:
+                    p.kill()
             err = b""
             try:
                 err = await asyncio.wait_for(p.stderr.read(), 2)
@@ -223,13 +245,13 @@ class Capturer:
         log.info("통화 끊기: %s (%s)", status, refs)
         return status
 
-    async def _mock(self, n, warmup):
+    async def _mock(self, n, warmup, pace=None):
         files = sorted(glob.glob(os.path.join(self.mock_dir, "*.jp*g")))
         t0 = time.time()
         await asyncio.sleep(min(warmup, 1))
         for i in range(n):
             if not files:
                 return
-            await asyncio.sleep(0.35)
+            await asyncio.sleep(0.35 + (pace() if pace and i else 0))
             with open(files[i % len(files)], "rb") as f:
                 yield {"jpg": f.read(), "status": "ok", "cap": 0.35, "at": round(time.time() - t0, 2)}

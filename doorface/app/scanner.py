@@ -128,13 +128,27 @@ class Scanner:
         q: asyncio.Queue = asyncio.Queue(maxsize=0 if mode == "enroll" else 2)
         t0 = time.time()
 
-        stats = {"ok": 0, "empty": 0, "partial": 0, "dropped": 0, "first_at": None, "cap_sum": 0.0}
+        stats = {"ok": 0, "empty": 0, "partial": 0, "dropped": 0, "first_at": None, "face_at": None,
+                 "cap_sum": 0.0}
         sess["capture"] = stats
-        hard_limit = cap["warmup"] + cap["window_sec"] + 15   # 첫 프레임이 영영 안 와도 여기서 끝
+        auto_like = mode in ("auto", "test")
+        call_limit = float(cap.get("call_limit", 28))
+        if auto_like:
+            # 월패드가 #201 통화를 약 30초에 끊으므로 그 안에서 끝냄
+            hard_limit = call_limit
+        else:
+            hard_limit = cap["warmup"] + cap["window_sec"] + 15   # 첫 프레임이 영영 안 와도 여기서 끝
+        idle = float(cap.get("idle_interval", 1.0))
+        if auto_like:
+            n = max(n, 200)   # 실사용·테스트는 프레임 수가 아니라 시간(call_limit·판정 창)으로 끝냄
+
+        def pace():
+            # 얼굴이 보이기 전엔 천천히(망고·월패드 부담↓), 보이면 최고 속도
+            return idle if auto_like and stats["face_at"] is None else 0.0
 
         async def producer():
             try:
-                async for fr in self.s.capturer.frames(n, int(cap["warmup"])):
+                async for fr in self.s.capturer.frames(n, int(cap["warmup"]), pace=pace):
                     stats[fr["status"]] += 1
                     stats["cap_sum"] = round(stats["cap_sum"] + fr["cap"], 2)
                     if self._cancel or time.time() - t0 > hard_limit:
@@ -191,9 +205,15 @@ class Scanner:
                 item = await q.get()
                 if item is None or self._cancel:
                     break
-                # 판정 창은 첫 정상 프레임 도착부터 계산 (호출·영상 준비 시간은 제외)
-                if mode != "enroll" and stats["first_at"] is not None and \
-                        time.time() - t0 - stats["first_at"] > cap["window_sec"]:
+                # 판정 창: 실사용·테스트는 얼굴이 처음 보인 때부터, 그 전엔 통화 한도(call_limit)까지 기다림
+                now_t = time.time() - t0
+                if auto_like:
+                    if stats["face_at"] is not None and now_t - stats["face_at"] > cap["window_sec"]:
+                        break
+                    if now_t > call_limit:
+                        break
+                elif mode != "enroll" and stats["first_at"] is not None and \
+                        now_t - stats["first_at"] > cap["window_sec"]:
                     break
                 jpg = item["jpg"]
                 idx += 1
@@ -207,6 +227,8 @@ class Scanner:
                 fr = {"i": idx, "t": round(time.time() - t0, 2), "face": bool(faces),
                       "cap": item["cap"], "proc": round(time.time() - ta, 2)}
                 faces_max = max(faces_max, len(faces))
+                if faces and stats["face_at"] is None:
+                    stats["face_at"] = round(time.time() - t0, 2)
                 if tuning_dir:
                     with open(os.path.join(tuning_dir, f"{idx:02d}.jpg"), "wb") as f:
                         f.write(jpg)
