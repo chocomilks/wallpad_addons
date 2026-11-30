@@ -64,3 +64,46 @@ void pir_start(void)
 }
 
 bool pir_state(void) { return s_state; }
+
+// ---- 핀 찾기 ----
+// 핀 번호가 안 적힌 보드에서 PIR을 꽂을 핀을 찾기 위한 기능.
+// 플래시/PSRAM(26~37), USB(19·20), 시리얼 로그(43·44), 부팅 스트래핑(0·3·45·46)은 건드리지 않음.
+static const int s_scan[] = {1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21, 38, 39, 40, 41, 42, 47, 48};
+static bool s_scan_on;
+
+int pinscan_pins(const int **list)
+{
+    *list = s_scan;
+    return sizeof(s_scan) / sizeof(s_scan[0]);
+}
+
+uint64_t pinscan_read(void)
+{
+    int n = sizeof(s_scan) / sizeof(s_scan[0]);
+    if (!s_scan_on) {
+        uint64_t mask = 0;
+        for (int i = 0; i < n; i++) {
+            if (s_scan[i] != g_cfg.pir_gpio) {
+                mask |= 1ULL << s_scan[i];
+            }
+        }
+        gpio_config_t io = {
+            .pin_bit_mask = mask,
+            .mode = GPIO_MODE_INPUT,
+            .pull_down_en = GPIO_PULLDOWN_ENABLE,
+            .pull_up_en = GPIO_PULLUP_DISABLE,
+            .intr_type = GPIO_INTR_DISABLE,
+        };
+        gpio_config(&io);
+        s_scan_on = true;
+        ESP_LOGI(TAG, "핀 찾기 시작");
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    uint64_t v = 0;
+    for (int i = 0; i < n; i++) {
+        if (gpio_get_level(s_scan[i])) {
+            v |= 1ULL << s_scan[i];
+        }
+    }
+    return v;
+}

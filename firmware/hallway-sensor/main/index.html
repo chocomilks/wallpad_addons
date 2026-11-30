@@ -21,6 +21,10 @@ button.p{background:#2563eb;color:#fff;border-color:#2563eb}button.d{color:#dc26
 <p><small>새 폰 등록: <b>페어링 모드 켜기</b> → 폰 블루투스 설정에서 이 기기(이름) 선택 → 연결. 120초 뒤 자동으로 꺼집니다.</small></p>
 <button class="p" onclick="act('pair_on')">페어링 모드 켜기</button><button onclick="act('pair_off')">끄기</button>
 <button class="d" onclick="confirm('등록된 폰을 모두 지울까요?')&&act('forget')">등록 폰 모두 삭제</button></div>
+<div class="c"><h2>PIR 핀 찾기</h2>
+<p><small>PIR의 VCC를 5V, GND를 GND에 연결하고, OUT 선을 비어 있는 헤더 핀에 하나씩 꽂아 보세요. 손을 흔들면 그 핀 번호가 <b>초록색</b>으로 바뀝니다. (PIR 대신 3.3V 선을 잠깐 대도 됩니다. 5V는 대지 마세요.)</small></p>
+<button onclick="scan()" id="sb">핀 찾기 시작</button> <small id="sm"></small>
+<div id="pg" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(48px,1fr));gap:6px;margin-top:8px"></div></div>
 <div class="c"><h2>설정</h2><form id="f">
 <label>장치 이름 (블루투스·HA 표시)</label><input name="name">
 <label>와이파이 이름</label><input name="ssid">
@@ -42,7 +46,7 @@ const row=(k,v)=>`<b>${k}</b><span>${v}</span>`;
 async function load(){const r=await fetch('api/status');const s=await r.json();
 $('#fw').textContent='v'+s.fw+' · '+s.id;
 $('#st').innerHTML=row('IP',s.ip)+row('와이파이',s.wifi_rssi?s.wifi_rssi+' dBm':'<span class=no>끊김</span>')+(s.ap?row('설정용 AP','<span class=no>켜짐</span>'):'')
-+row('MQTT',s.mqtt?'<span class=ok>연결</span>':'<span class=no>끊김</span>')+row('동작 감지',s.motion?'<span class=ok>감지</span>':'없음')+row('가동',Math.floor(s.uptime/60)+'분');
++row('MQTT',s.mqtt?'<span class=ok>연결</span>':'<span class=no>끊김</span>'+(s.mqtt_err?' <small>'+s.mqtt_err+'</small>':''))+row('동작 감지',s.motion?'<span class=ok>감지</span>':'없음')+row('가동',Math.floor(s.uptime/60)+'분');
 const b=s.ble;$('#bl').innerHTML=row('연결',b.connected?`<span class=ok>${b.address}</span> (${b.rssi} dBm)`:'없음')
 +row('페어링 모드',b.pairing?'<span class=ok>켜짐</span>':'꺼짐')+row('등록된 폰',b.bonds.length?b.bonds.join('<br>'):'없음');
 const f=$('#f');if(!f.dataset.l){for(const k of['name','ssid','mqtt_uri','mqtt_user','pir_gpio','auth_to'])f[k].value=s.cfg[k];f.pir_hi.value=s.cfg.pir_hi?'1':'0';f.dataset.l=1}}
@@ -51,5 +55,14 @@ $('#f').onsubmit=async e=>{e.preventDefault();const d=new URLSearchParams(new Fo
 const r=await fetch('api/config',{method:'POST',body:d});alert(await r.text())};
 async function ota(){const f=$('#bin').files[0];if(!f)return;$('#op').textContent='업로드 중…';
 const r=await fetch('api/ota',{method:'POST',body:f});$('#op').textContent=await r.text()}
+let st=null,base=null,seen={};
+async function tick(){const j=await(await fetch('api/pins')).json();const hi=new Set(j.high);
+if(!base){base=hi;$('#sm').textContent=j.high.length?'처음부터 HIGH인 핀(회색 굵게)은 다른 부품에 연결된 핀이라 피하세요':'';}
+for(const p of j.pins)if(hi.has(p)!==base.has(p))seen[p]=1;
+$('#pg').innerHTML=j.pins.map(p=>{const on=hi.has(p),ch=seen[p];
+return `<div onclick="usePin(${p})" style="text-align:center;padding:6px 0;border-radius:6px;cursor:pointer;border:1px solid ${ch?'#16a34a':'#ccd'};background:${on&&ch?'#16a34a':ch?'#dcfce7':'transparent'};color:${on&&ch?'#fff':'inherit'};font-weight:${base.has(p)?700:400};opacity:${base.has(p)&&!ch?.45:1}">${p}</div>`}).join('')}
+function scan(){if(st){clearInterval(st);st=null;$('#sb').textContent='핀 찾기 시작';return}
+base=null;seen={};st=setInterval(tick,300);tick();$('#sb').textContent='멈추기'}
+function usePin(p){if(confirm('GPIO '+p+'를 PIR 핀으로 설정할까요? 설정 칸에 넣은 뒤 저장을 눌러야 적용됩니다.')){$('#f').pir_gpio.value=p;$('#f').scrollIntoView()}}
 load();setInterval(load,3000);
 </script></body></html>

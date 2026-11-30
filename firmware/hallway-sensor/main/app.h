@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include "esp_err.h"
 
-#define FW_VERSION "0.1.0"
+#define FW_VERSION "0.1.1"
 
 // ---------- 설정 (NVS) ----------
 typedef struct {
@@ -39,6 +39,7 @@ void web_start(void);
 // ---------- MQTT / HA ----------
 void mqtt_ha_start(void);
 bool mqtt_ha_connected(void);
+const char *mqtt_ha_error(void);   // 마지막 접속 실패 이유 (없으면 "")
 void mqtt_pub_motion(bool on);
 void mqtt_pub_ble(bool connected, const char *addr, int rssi);
 void mqtt_pub_ble_rssi(int rssi);
@@ -56,6 +57,9 @@ int  ble_bond_list(char addrs[][18], int max);
 // ---------- PIR ----------
 void pir_start(void);
 bool pir_state(void);
+// 핀 찾기: 후보 GPIO를 풀다운 입력으로 바꾸고 현재 레벨을 비트로 돌려줌
+int pinscan_pins(const int **list);
+uint64_t pinscan_read(void);
 
 // ---------- 공통 ----------
 void addr_to_str(const uint8_t *a, char *out);   // 18바이트

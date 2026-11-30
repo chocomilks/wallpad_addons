@@ -12,6 +12,7 @@
 static const char *TAG = "mqtt";
 static esp_mqtt_client_handle_t s_cli;
 static volatile bool s_up;
+static char s_err[96];
 static char s_base[40];     // hallway/<id>
 static char s_dev[256];     // HA device 블록
 
@@ -143,6 +144,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     switch ((esp_mqtt_event_id_t)id) {
     case MQTT_EVENT_CONNECTED: {
         s_up = true;
+        s_err[0] = 0;
         ESP_LOGI(TAG, "연결됨");
         char t[64];
         snprintf(t, sizeof(t), "%s/status", s_base);
@@ -155,6 +157,17 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
     case MQTT_EVENT_DISCONNECTED:
         s_up = false;
+        break;
+    case MQTT_EVENT_ERROR:
+        if (e->error_handle->error_type == MQTT_ERROR_TYPE_CONNECTION_REFUSED) {
+            int c = e->error_handle->connect_return_code;
+            snprintf(s_err, sizeof(s_err), "%s (코드 %d)",
+                     (c == 4 || c == 5) ? "계정 또는 비밀번호가 틀림" : "브로커가 접속을 거부", c);
+        } else if (e->error_handle->error_type == MQTT_ERROR_TYPE_TCP_TRANSPORT) {
+            snprintf(s_err, sizeof(s_err), "브로커에 접속할 수 없음 (주소·포트 확인, errno %d)",
+                     e->error_handle->esp_transport_sock_errno);
+        }
+        ESP_LOGW(TAG, "MQTT 오류: %s", s_err);
         break;
     case MQTT_EVENT_DATA: {
         char topic[96], val[16];
@@ -230,6 +243,7 @@ void mqtt_pub_ble_rssi(int rssi)
 void mqtt_pub_pairing(bool on) { pub("ble/pairing", on ? "ON" : "OFF", true); }
 
 bool mqtt_ha_connected(void) { return s_up; }
+const char *mqtt_ha_error(void) { return s_err; }
 
 void mqtt_ha_start(void)
 {
@@ -239,13 +253,21 @@ void mqtt_ha_start(void)
              "\"model\":\"Hallway Sensor (ESP32-S3)\",\"sw_version\":\"%s\"}",
              g_dev_id, g_cfg.name, FW_VERSION);
     if (!g_cfg.mqtt_uri[0]) {
+        strlcpy(s_err, "MQTT 주소가 비어 있음", sizeof(s_err));
         ESP_LOGW(TAG, "MQTT 주소 미설정");
         return;
+    }
+    // "192.168.0.67:1883"처럼 mqtt:// 없이 넣어도 동작하게
+    static char uri[140];
+    if (strstr(g_cfg.mqtt_uri, "://")) {
+        strlcpy(uri, g_cfg.mqtt_uri, sizeof(uri));
+    } else {
+        snprintf(uri, sizeof(uri), "mqtt://%s", g_cfg.mqtt_uri);
     }
     static char lwt_topic[64];
     snprintf(lwt_topic, sizeof(lwt_topic), "%s/status", s_base);
     esp_mqtt_client_config_t cfg = {
-        .broker.address.uri = g_cfg.mqtt_uri,
+        .broker.address.uri = uri,
         .credentials.username = g_cfg.mqtt_user[0] ? g_cfg.mqtt_user : NULL,
         .credentials.authentication.password = g_cfg.mqtt_pass[0] ? g_cfg.mqtt_pass : NULL,
         .credentials.client_id = s_base,

@@ -70,6 +70,7 @@ static esp_err_t h_status(httpd_req_t *r)
     cJSON_AddNumberToObject(j, "wifi_rssi", net_sta_rssi());
     cJSON_AddBoolToObject(j, "ap", net_ap_active());
     cJSON_AddBoolToObject(j, "mqtt", mqtt_ha_connected());
+    cJSON_AddStringToObject(j, "mqtt_err", mqtt_ha_error());
     cJSON_AddBoolToObject(j, "motion", pir_state());
     cJSON_AddNumberToObject(j, "uptime", (double)uptime_s());
     bool bc = ble_connected(addr, &brssi);
@@ -199,6 +200,33 @@ static esp_err_t h_action(httpd_req_t *r)
     return httpd_resp_sendstr(r, "ok");
 }
 
+// 핀 찾기: 후보 핀의 현재 레벨 {"pins":[1,2,...],"high":[...]}
+static esp_err_t h_pins(httpd_req_t *r)
+{
+    if (!authorized(r)) {
+        return ESP_OK;
+    }
+    const int *list;
+    int n = pinscan_pins(&list);
+    uint64_t v = pinscan_read();
+    cJSON *j = cJSON_CreateObject();
+    cJSON *a = cJSON_AddArrayToObject(j, "pins");
+    cJSON *h = cJSON_AddArrayToObject(j, "high");
+    for (int i = 0; i < n; i++) {
+        cJSON_AddItemToArray(a, cJSON_CreateNumber(list[i]));
+        if (v & (1ULL << list[i])) {
+            cJSON_AddItemToArray(h, cJSON_CreateNumber(list[i]));
+        }
+    }
+    cJSON_AddNumberToObject(j, "pir_gpio", g_cfg.pir_gpio);
+    char *s = cJSON_PrintUnformatted(j);
+    httpd_resp_set_type(r, "application/json");
+    httpd_resp_sendstr(r, s);
+    free(s);
+    cJSON_Delete(j);
+    return ESP_OK;
+}
+
 static esp_err_t h_ota(httpd_req_t *r)
 {
     if (!authorized(r)) {
@@ -252,6 +280,7 @@ void web_start(void)
     httpd_uri_t uris[] = {
         {.uri = "/", .method = HTTP_GET, .handler = h_index},
         {.uri = "/api/status", .method = HTTP_GET, .handler = h_status},
+        {.uri = "/api/pins", .method = HTTP_GET, .handler = h_pins},
         {.uri = "/api/config", .method = HTTP_POST, .handler = h_config},
         {.uri = "/api/ota", .method = HTTP_POST, .handler = h_ota},
         {.uri = "/api/*", .method = HTTP_POST, .handler = h_action},
