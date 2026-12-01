@@ -83,17 +83,20 @@ def remote_header(warmup: int, call: bool) -> str:
     f = REMOTE_FILE
     wall = (
         "busybox base64 -d | busybox nc -w 3 127.0.0.1 %d >/dev/null; "
+        "read u1 _ </proc/uptime; "
         "k=0; while [ $k -lt 15 ]; do a=$(busybox stat -c %%s %s 2>/dev/null); "
         "busybox usleep 40000 2>/dev/null; b=$(busybox stat -c %%s %s 2>/dev/null); "
         '[ -n "$a" ] && [ "$a" = "$b" ] && [ "$a" -gt 0 ] && break; k=$((k+1)); done; '
-        "busybox base64 %s 2>/dev/null; busybox rm -f %s"
+        "read u2 _ </proc/uptime; busybox base64 %s 2>/dev/null; read u3 _ </proc/uptime; busybox rm -f %s; "
+        # 단계별 시간(월패드 /proc/uptime): 시작, 촬영 끝, 파일 확인 끝, 전송 끝
+        'echo "@@T $u0 $u1 $u2 $u3"'
     ) % (CMXMM_PORT, f, f, f, f)
     lines += [
         "cap() {",
         '  echo "@@F $1"',
         # </dev/null: 망고 셸의 입력(애드온이 보내는 다음 명령)을 adb가 읽어 가지 않게 함.
         # 안 막으면 adb가 입력이 끝나길 기다리느라 프레임마다 3~4초씩 늦어짐
-        "  adb shell 'echo '\"$REQ\"' | " + wall + "' </dev/null",
+        "  adb shell 'read u0 _ </proc/uptime; echo '\"$REQ\"' | " + wall + "' </dev/null",
         '  echo "@@E $1"',
         "}",
         'echo "@@READY"',
@@ -256,10 +259,15 @@ class Capturer:
 
         buf: list[str] | None = None
         first_ok = None
+        wp = None
+        stages: list[dict] = []    # 정상 프레임의 단계별 시간
+        lag: list[float] = []
+        treq = time.time()
         tf = t0
         i = 0
         try:
             await send(remote_header(warmup, call))
+            treq = time.time()
             await send("cap 0\n")
             while True:
                 line = await asyncio.wait_for(p.stdout.readline(), warmup + 20)
@@ -268,9 +276,18 @@ class Capturer:
                 s = line.decode(errors="replace").strip()
                 if s == "@@READY":
                     continue
+                if s.startswith("@@T "):
+                    try:
+                        u = [float(x) for x in s.split()[1:5]]
+                        wp = {"shot": u[1] - u[0], "wait": u[2] - u[1], "send": u[3] - u[2]}
+                    except (ValueError, IndexError):
+                        wp = None
+                    continue
                 if s.startswith("@@F"):
                     buf = []
                     tf = time.time()
+                    lag.append(tf - treq)    # 요청을 보낸 뒤 망고 셸이 실행을 시작하기까지
+                    wp = None
                 elif s.startswith("@@E"):
                     data = b""
                     try:
@@ -280,6 +297,9 @@ class Capturer:
                     buf = None
                     now = time.time()
                     info = {"cap": round(now - tf, 2), "at": round(now - t0, 2)}
+                    if wp and data[:2] == b"\xff\xd8":
+                        # 연결·기타 = 망고에서 잰 한 장 시간 - 월패드 안에서 쓴 시간 (adb 접속, 망고→애드온 전달 등)
+                        stages.append({**wp, "other": (now - tf) - sum(wp.values())})
                     if data[:2] != b"\xff\xd8":
                         yield {**info, "jpg": None, "status": "empty"}
                     elif data[-2:] != b"\xff\xd9":
@@ -302,6 +322,7 @@ class Capturer:
                         while waited < d and pace() > 0:
                             await asyncio.sleep(0.1)
                             waited += 0.1
+                    treq = time.time()
                     await send(f"cap {i}\n")
                 elif buf is not None and s:
                     buf.append(s)
@@ -322,6 +343,13 @@ class Capturer:
             except Exception:  # noqa: BLE001
                 pass
             await p.wait()
+            if stages:
+                # 첫 장은 영상 준비 대기가 섞이므로 둘째 장부터 평균 (한 장뿐이면 그 장)
+                use = stages[1:] or stages
+                avg = {k: sum(x[k] for x in use) / len(use) for k in use[0]}
+                log.info("사진 단계별 평균(%d장): 촬영 %.2f초, 파일 확인 %.2f초, 전송 %.2f초, 연결·기타 %.2f초, 요청 지연 %.2f초",
+                         len(use), avg["shot"], avg["wait"], avg["send"], avg["other"],
+                         sum(lag[1:] or lag) / max(len(lag[1:] or lag), 1))
             txt = err.decode(errors="replace")
             for ln in txt.splitlines():
                 if ln.startswith("@@B "):
