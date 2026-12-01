@@ -13,6 +13,7 @@ void app_main(void)
     ESP_LOGI("main", "복도 센서 v%s (%s)", FW_VERSION, g_dev_id);
     net_start();
     ble_start();
+    led_start();      // MQTT 접속 시 표시등 구독 여부를 정하므로 먼저
     mqtt_ha_start();
     pir_start();
     web_start();

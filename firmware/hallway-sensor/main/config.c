@@ -40,12 +40,22 @@ void cfg_load(void)
         g_cfg.pir_gpio = nvs_get_i32(h, "pir_gpio", &v) == ESP_OK ? v : 4;
         g_cfg.pir_active_high = nvs_get_i32(h, "pir_hi", &v) == ESP_OK ? v != 0 : true;
         g_cfg.auth_timeout_s = nvs_get_i32(h, "auth_to", &v) == ESP_OK ? v : 8;
+        g_cfg.led_gpio = nvs_get_i32(h, "led_gpio", &v) == ESP_OK ? v : -1;
+        g_cfg.led_count = nvs_get_i32(h, "led_n", &v) == ESP_OK ? v : 64;
+        g_cfg.led_serpentine = nvs_get_i32(h, "led_zz", &v) == ESP_OK ? v != 0 : false;
+        g_cfg.led_rot = nvs_get_i32(h, "led_rot", &v) == ESP_OK ? v : 0;
+        g_cfg.led_bri = nvs_get_i32(h, "led_bri", &v) == ESP_OK ? v : 40;
+        g_cfg.led_ma = nvs_get_i32(h, "led_ma", &v) == ESP_OK ? v : 400;
         nvs_close(h);
     } else {
         strlcpy(g_cfg.name, "Hallway Sensor", sizeof(g_cfg.name));
         g_cfg.pir_gpio = 4;
         g_cfg.pir_active_high = true;
         g_cfg.auth_timeout_s = 8;
+        g_cfg.led_gpio = -1;
+        g_cfg.led_count = 64;
+        g_cfg.led_bri = 40;
+        g_cfg.led_ma = 400;
     }
     ESP_LOGI(TAG, "id=%s ssid=%s mqtt=%s pir=%d", g_dev_id, g_cfg.ssid, g_cfg.mqtt_uri, g_cfg.pir_gpio);
 }
@@ -67,6 +77,12 @@ esp_err_t cfg_save(void)
     nvs_set_i32(h, "pir_gpio", g_cfg.pir_gpio);
     nvs_set_i32(h, "pir_hi", g_cfg.pir_active_high ? 1 : 0);
     nvs_set_i32(h, "auth_to", g_cfg.auth_timeout_s);
+    nvs_set_i32(h, "led_gpio", g_cfg.led_gpio);
+    nvs_set_i32(h, "led_n", g_cfg.led_count);
+    nvs_set_i32(h, "led_zz", g_cfg.led_serpentine ? 1 : 0);
+    nvs_set_i32(h, "led_rot", g_cfg.led_rot);
+    nvs_set_i32(h, "led_bri", g_cfg.led_bri);
+    nvs_set_i32(h, "led_ma", g_cfg.led_ma);
     e = nvs_commit(h);
     nvs_close(h);
     return e;

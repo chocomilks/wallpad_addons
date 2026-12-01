@@ -71,6 +71,8 @@ static esp_err_t h_status(httpd_req_t *r)
     cJSON_AddBoolToObject(j, "ap", net_ap_active());
     cJSON_AddBoolToObject(j, "mqtt", mqtt_ha_connected());
     cJSON_AddStringToObject(j, "mqtt_err", mqtt_ha_error());
+    cJSON_AddBoolToObject(j, "led", led_active());
+    cJSON_AddNumberToObject(j, "led_ma_now", (int)led_current_ma());
     cJSON_AddBoolToObject(j, "motion", pir_state());
     cJSON_AddNumberToObject(j, "uptime", (double)uptime_s());
     bool bc = ble_connected(addr, &brssi);
@@ -91,6 +93,12 @@ static esp_err_t h_status(httpd_req_t *r)
     cJSON_AddStringToObject(c, "mqtt_user", g_cfg.mqtt_user);
     cJSON_AddStringToObject(c, "name", g_cfg.name);
     cJSON_AddNumberToObject(c, "pir_gpio", g_cfg.pir_gpio);
+    cJSON_AddNumberToObject(c, "led_gpio", g_cfg.led_gpio);
+    cJSON_AddNumberToObject(c, "led_n", g_cfg.led_count);
+    cJSON_AddBoolToObject(c, "led_zz", g_cfg.led_serpentine);
+    cJSON_AddNumberToObject(c, "led_rot", g_cfg.led_rot);
+    cJSON_AddNumberToObject(c, "led_bri", g_cfg.led_bri);
+    cJSON_AddNumberToObject(c, "led_ma", g_cfg.led_ma);
     cJSON_AddBoolToObject(c, "pir_hi", g_cfg.pir_active_high);
     cJSON_AddNumberToObject(c, "auth_to", g_cfg.auth_timeout_s);
     cJSON_AddBoolToObject(c, "has_admin", g_cfg.admin_pass[0] != 0);
@@ -160,6 +168,18 @@ static esp_err_t h_config(httpd_req_t *r)
     if (form_get(body, "pir_gpio", v, sizeof(v))) g_cfg.pir_gpio = atoi(v);
     if (form_get(body, "pir_hi", v, sizeof(v))) g_cfg.pir_active_high = v[0] == '1';
     if (form_get(body, "auth_to", v, sizeof(v)) && atoi(v) >= 3) g_cfg.auth_timeout_s = atoi(v);
+    if (form_get(body, "led_gpio", v, sizeof(v))) g_cfg.led_gpio = atoi(v);
+    if (form_get(body, "led_n", v, sizeof(v)) && atoi(v) >= 1 && atoi(v) <= 64) g_cfg.led_count = atoi(v);
+    if (form_get(body, "led_zz", v, sizeof(v))) g_cfg.led_serpentine = v[0] == '1';
+    if (form_get(body, "led_rot", v, sizeof(v))) g_cfg.led_rot = atoi(v) & 3;
+    if (form_get(body, "led_bri", v, sizeof(v)) && atoi(v) >= 1 && atoi(v) <= 255) g_cfg.led_bri = atoi(v);
+    // 전류 상한은 1A 어댑터에서 보드 몫을 남기도록 최대 500mA
+    if (form_get(body, "led_ma", v, sizeof(v)) && atoi(v) >= 100) g_cfg.led_ma = atoi(v) > 500 ? 500 : atoi(v);
+    if (g_cfg.led_gpio >= 0 && g_cfg.led_gpio == g_cfg.pir_gpio) {
+        httpd_resp_set_status(r, "400 Bad Request");
+        cfg_load();
+        return httpd_resp_sendstr(r, "PIR과 표시등에 같은 핀을 쓸 수 없습니다");
+    }
     // HA 등록 JSON이 깨지지 않게 이름에서 따옴표·역슬래시 제거
     for (char *q = g_cfg.name; *q; q++) {
         if (*q == '"' || *q == '\\') {
@@ -196,6 +216,18 @@ static esp_err_t h_action(httpd_req_t *r)
         httpd_resp_sendstr(r, "재시작");
         xTaskCreate(restart_later, "rst", 2048, NULL, 5, NULL);
         return ESP_OK;
+    }
+    return httpd_resp_sendstr(r, "ok");
+}
+
+static esp_err_t h_led_test(httpd_req_t *r)
+{
+    if (!authorized(r)) {
+        return ESP_OK;
+    }
+    if (!led_test()) {
+        httpd_resp_set_status(r, "400 Bad Request");
+        return httpd_resp_sendstr(r, "표시등 GPIO를 설정하고 재시작하세요");
     }
     return httpd_resp_sendstr(r, "ok");
 }
@@ -281,6 +313,7 @@ void web_start(void)
         {.uri = "/", .method = HTTP_GET, .handler = h_index},
         {.uri = "/api/status", .method = HTTP_GET, .handler = h_status},
         {.uri = "/api/pins", .method = HTTP_GET, .handler = h_pins},
+        {.uri = "/api/led_test", .method = HTTP_POST, .handler = h_led_test},
         {.uri = "/api/config", .method = HTTP_POST, .handler = h_config},
         {.uri = "/api/ota", .method = HTTP_POST, .handler = h_ota},
         {.uri = "/api/*", .method = HTTP_POST, .handler = h_action},

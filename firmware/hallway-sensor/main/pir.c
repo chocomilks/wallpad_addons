@@ -83,7 +83,7 @@ uint64_t pinscan_read(void)
     if (!s_scan_on) {
         uint64_t mask = 0;
         for (int i = 0; i < n; i++) {
-            if (s_scan[i] != g_cfg.pir_gpio) {
+            if (s_scan[i] != g_cfg.pir_gpio && s_scan[i] != g_cfg.led_gpio) {   // 표시등 핀은 건드리지 않음
                 mask |= 1ULL << s_scan[i];
             }
         }

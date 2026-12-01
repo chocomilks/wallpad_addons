@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include "esp_err.h"
 
-#define FW_VERSION "0.1.1"
+#define FW_VERSION "0.1.2"
 
 // ---------- 설정 (NVS) ----------
 typedef struct {
@@ -18,6 +18,13 @@ typedef struct {
     int  pir_gpio;          // -1이면 PIR 끔
     bool pir_active_high;
     int  auth_timeout_s;    // 연결 후 이 시간 안에 본딩된 폰으로 암호화 안 되면 끊음
+    // 얼굴인식 표시등 (WS2812B)
+    int  led_gpio;          // -1이면 끔
+    int  led_count;         // LED 개수 (8x8 = 64)
+    bool led_serpentine;    // 지그재그 배선 (짝수/홀수 줄 방향이 번갈아 바뀜)
+    int  led_rot;           // 회전 0~3 (90도 단위)
+    int  led_bri;           // 밝기 상한 0~255
+    int  led_ma;            // 전류 상한 mA (LED 전체, 꺼진 LED 대기전류 포함)
 } app_cfg_t;
 
 extern app_cfg_t g_cfg;
@@ -60,6 +67,13 @@ bool pir_state(void);
 // 핀 찾기: 후보 GPIO를 풀다운 입력으로 바꾸고 현재 레벨을 비트로 돌려줌
 int pinscan_pins(const int **list);
 uint64_t pinscan_read(void);
+
+// ---------- 표시등 ----------
+void led_start(void);
+bool led_active(void);
+float led_current_ma(void);
+void led_on_progress(const char *json, int len);
+bool led_test(void);
 
 // ---------- 공통 ----------
 void addr_to_str(const uint8_t *a, char *out);   // 18바이트

@@ -151,6 +151,9 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         esp_mqtt_client_publish(s_cli, t, "online", 0, 1, true);
         snprintf(t, sizeof(t), "%s/cmd/#", s_base);
         esp_mqtt_client_subscribe(s_cli, t, 1);
+        if (led_active()) {
+            esp_mqtt_client_subscribe(s_cli, "doorface/progress", 0);   // 얼굴인식 진행 상황 → 표시등
+        }
         publish_discovery();
         publish_states();
         break;
@@ -170,6 +173,10 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         ESP_LOGW(TAG, "MQTT 오류: %s", s_err);
         break;
     case MQTT_EVENT_DATA: {
+        if (e->topic_len == 17 && memcmp(e->topic, "doorface/progress", 17) == 0) {
+            led_on_progress(e->data, e->data_len);
+            break;
+        }
         char topic[96], val[16];
         int tl = e->topic_len < 95 ? e->topic_len : 95;
         int dl = e->data_len < 15 ? e->data_len : 15;
