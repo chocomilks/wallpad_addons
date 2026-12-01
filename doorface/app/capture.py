@@ -107,6 +107,10 @@ class Capturer:
         self.key = os.path.join(self.ssh_dir, "id_ed25519")
         self.settings = settings
         self.mock_dir = os.environ.get("DOORFACE_MOCK_DIR")
+        # 미리 열어 둔 SSH 연결: (프로세스, 접속 정보, 만든 시각). 스캔 시작 때 접속 시간(0.6~3초)을 없앰
+        self._standby = None
+        self._kick: asyncio.Event | None = None
+        self._standby_task = None
 
     # ---------- SSH 키 ----------
     async def ensure_key(self):
@@ -137,6 +141,84 @@ class Capturer:
             f"{m['user']}@{m['host']}", "sh", "-s",
         ]
 
+    # ---------- 미리 열어 둔 SSH 연결 ----------
+    STANDBY_MAX_AGE = 240     # 이보다 오래된 대기 연결은 새로 바꿈(초)
+
+    async def _spawn(self):
+        """망고에 접속해 셸이 준비될 때까지 기다린 프로세스를 돌려줌."""
+        p = await asyncio.create_subprocess_exec(
+            *self._ssh_cmd(), stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            limit=4 * 1024 * 1024)
+        try:
+            p.stdin.write(b"echo @@UP\n")
+            await p.stdin.drain()
+            line = await asyncio.wait_for(p.stdout.readline(), 10)
+            if line.strip() != b"@@UP":
+                raise RuntimeError("망고 셸 응답 없음")
+        except Exception:
+            self._discard(p)
+            raise
+        return p
+
+    @staticmethod
+    def _discard(p):
+        if p is not None and p.returncode is None:
+            try:
+                p.kill()
+            except ProcessLookupError:
+                pass
+        if p is not None:
+            asyncio.create_task(p.wait())
+
+    async def _take(self):
+        """대기 연결이 쓸 만하면 넘겨주고, 아니면 새로 접속. (프로세스, 대기 연결 사용 여부)"""
+        sb, self._standby = self._standby, None
+        if self._kick:
+            self._kick.set()      # 다음 스캔용 대기 연결을 다시 만들도록
+        key = tuple(self._ssh_cmd())
+        if sb and sb[0].returncode is None and sb[1] == key and time.time() - sb[2] < self.STANDBY_MAX_AGE:
+            return sb[0], True
+        if sb:
+            self._discard(sb[0])
+        return await self._spawn(), False
+
+    def start_standby(self):
+        if self.mock_dir or self._standby_task:
+            return
+        self._kick = asyncio.Event()
+        self._standby_task = asyncio.create_task(self._standby_loop())
+
+    async def _standby_loop(self):
+        fail = 0
+        while True:
+            try:
+                sb = self._standby
+                stale = sb and (sb[0].returncode is not None or sb[1] != tuple(self._ssh_cmd())
+                                or time.time() - sb[2] >= self.STANDBY_MAX_AGE)
+                if stale:
+                    self._standby = None
+                    self._discard(sb[0])
+                if self._standby is None and self.settings.get()["mango"]["host"] and os.path.exists(self.key):
+                    key = tuple(self._ssh_cmd())
+                    p = await self._spawn()
+                    if self._standby is None:
+                        self._standby = (p, key, time.time())
+                    else:
+                        self._discard(p)
+                    fail = 0
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                fail += 1
+                if fail in (1, 10) or fail % 60 == 0:
+                    log.warning("대기 SSH 연결 실패(%d회): %s", fail, e)
+            self._kick.clear()
+            try:
+                await asyncio.wait_for(self._kick.wait(), 20 if fail == 0 else min(60, 5 * fail))
+            except asyncio.TimeoutError:
+                pass
+
     async def test(self) -> dict:
         if self.mock_dir:
             return {"ok": True, "detail": "mock mode"}
@@ -164,18 +246,15 @@ class Capturer:
             async for b in self._mock(n, warmup, pace):
                 yield b
             return
-        p = await asyncio.create_subprocess_exec(
-            *self._ssh_cmd(), stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            limit=4 * 1024 * 1024)
+        t0 = time.time()
+        p, warm = await self._take()
+        ready_at = round(time.time() - t0, 2)
 
         async def send(text: str):
             p.stdin.write(text.encode())
             await p.stdin.drain()
 
         buf: list[str] | None = None
-        t0 = time.time()
-        ready_at = None
         first_ok = None
         tf = t0
         i = 0
@@ -187,8 +266,7 @@ class Capturer:
                 if not line:
                     break
                 s = line.decode(errors="replace").strip()
-                if s == "@@READY" and ready_at is None:
-                    ready_at = time.time() - t0     # SSH 접속 + 망고 셸 준비까지
+                if s == "@@READY":
                     continue
                 if s.startswith("@@F"):
                     buf = []
@@ -209,8 +287,8 @@ class Capturer:
                     else:
                         if first_ok is None:
                             first_ok = info["at"]
-                            log.info("준비 시간: SSH %.2f초, 첫 사진 %.2f초 (빈 응답 %d번)",
-                                     ready_at or -1, first_ok, i)
+                            log.info("준비 시간: SSH %.2f초(%s), 첫 사진 %.2f초 (빈 응답 %d번)",
+                                     ready_at, "미리 연결" if warm else "새 연결", first_ok, i)
                         yield {**info, "jpg": data, "status": "ok"}
                     i += 1
                     if i >= n:

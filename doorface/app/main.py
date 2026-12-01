@@ -204,6 +204,7 @@ async def lifespan(app):
     S = State()
     await S.capturer.ensure_key()
     loop = asyncio.get_running_loop()
+    S.capturer.start_standby()
 
     S.start_load()
 
