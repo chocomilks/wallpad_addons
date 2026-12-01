@@ -89,6 +89,8 @@ class Scanner:
             if mode == "enroll":
                 self.candidates.clear()
             await self.s.notify_scanning(True)
+            if mode != "enroll":
+                self._led("start")
             try:
                 if self.s.engine is None:
                     raise RuntimeError("모델 준비 중")
@@ -113,6 +115,16 @@ class Scanner:
                            "duration": round(time.time() - sess["started"], 2),
                            "capture": sess.get("capture")})
             sess["result"], sess["state"] = result, "done"
+            if mode != "enroll":
+                r = result.get("result")
+                if r == "match" and (result.get("opened") or mode == "test"):
+                    self._led("pass")
+                elif r == "door_skip":
+                    self._led("skip")
+                elif r in ("door_opened", "cancelled", "enroll"):
+                    self._led("idle")       # 문이 이미 열렸거나 취소됨 — 조용히 끔
+                else:
+                    self._led("fail")
             # #201 모니터링 통화를 걸었으면 끝나고 바로 끊음 (월패드 타임아웃까지 두지 않음)
             if st["capture"].get("hangup", True) and sess.get("capture") is not None:
                 asyncio.create_task(self._hangup(sess))
@@ -157,6 +169,8 @@ class Scanner:
                         continue
                     if stats["first_at"] is None:
                         stats["first_at"] = round(time.time() - t0, 2)
+                        if mode != "enroll":
+                            self._led("ready")
                     if q.full():          # 분석이 밀리면 오래된 프레임 버림
                         q.get_nowait()
                         stats["dropped"] += 1
@@ -193,6 +207,8 @@ class Scanner:
         streak: dict[str, int] = {}     # 가벼운 기준 (thr_phone)
         miss: dict[str, int] = {}       # 연속 불일치 프레임 (1번까지 허용)
         streak_s: dict[str, int] = {}   # 엄격 기준 (thr_strict)
+        phone_cache: dict[str, tuple[bool, float]] = {}   # 표시등용 폰 확인 캐시 {pid: (ok, 확인 시각)}
+        led_last = (0, 1)
         miss_s: dict[str, int] = {}
         best_seen = {"name": None, "sim": 0.0}
         phone_missing = None
@@ -271,7 +287,7 @@ class Scanner:
                     if j["sim"] > best_seen["sim"] and j["name"]:
                         best_seen = {"name": j["name"], "sim": j["sim"]}
                 any_qok = any(j["qok"] for j in judged)
-                _bump(streak, miss, passing, any_qok)
+                _bump(streak, miss, passing, any(j["qok_l"] for j in judged))
                 _bump(streak_s, miss_s, passing_s, any_qok)
 
                 j0 = judged[0]   # 가장 큰 얼굴 (화면 표시 호환용)
@@ -291,6 +307,23 @@ class Scanner:
                     elif pol not in ("strict", "adaptive") and lo:
                         fr["streaks"][p["name"]] = lo
                 fr["streak"] = max(list(streak.values()) + list(streak_s.values()), default=0)
+                if mode != "enroll":
+                    # 표시등: 가장 앞선 사람 기준으로 n/need. 폰 경로는 폰이 확인된 사람만(아니면 엄격 기준)
+                    best = (0, 1)
+                    for p in persons:
+                        pol = p.get("policy") or "phone"
+                        opts = []
+                        if pol in ("strict", "adaptive"):
+                            opts.append((streak_s.get(p["id"], 0), int(m["consec_strict"])))
+                        if pol == "phone" or (pol == "adaptive" and streak.get(p["id"], 0)):
+                            if pol == "phone" or await self._phone_cached(p, phone_cache):
+                                opts.append((streak.get(p["id"], 0), int(m["consec_phone"])))
+                        for n_, need in opts:
+                            if n_ / max(need, 1) > best[0] / max(best[1], 1):
+                                best = (min(n_, need), need)
+                    if best != led_last:
+                        led_last = best
+                        self._led("prog", n=best[0], need=best[1])
                 if mode == "test":
                     fr["thumb"] = _data_url(_jpg(_annotate(img, faces, judged), 320, 80))
                 sess["frames"].append(fr)
@@ -300,7 +333,11 @@ class Scanner:
                 for pid, j in sorted(cands.items(), key=lambda kv: -kv[1]["sim"]):
                     p = j["person"]
                     pol = p.get("policy") or "phone"
-                    phone_ready = pol in ("phone", "adaptive") and streak.get(pid, 0) >= m["consec_phone"]
+                    # 빠른 통과: 정상 크기 얼굴이 fast_sim 이상이면 폰 확인 후 1장으로 통과
+                    fast = (float(m.get("fast_sim") or 0) > 0 and pid in passing and j["qok"]
+                            and passing[pid]["sim"] >= float(m["fast_sim"]))
+                    phone_ready = pol in ("phone", "adaptive") and (
+                        streak.get(pid, 0) >= m["consec_phone"] or fast)
                     face_ready = pol in ("strict", "adaptive") and streak_s.get(pid, 0) >= m["consec_strict"]
                     via = None
                     if phone_ready:
@@ -320,7 +357,8 @@ class Scanner:
                     decision = {"result": "match", "person": p["name"], "person_id": pid,
                                 "policy": pol, "via": via, "sim": j["sim"],
                                 "streak": streak.get(pid, 0) if via == "phone" else streak_s.get(pid, 0),
-                                "faces_max": faces_max}
+                                "faces_max": faces_max,
+                                "fast": bool(via == "phone" and fast and streak.get(pid, 0) < m["consec_phone"])}
                     break
                 if decision:
                     break
@@ -409,9 +447,21 @@ class Scanner:
         return (f.quality["size"] >= m["min_face"] and f.quality["yaw"] <= m["max_yaw"]
                 and f.quality["pitch"] <= m["max_pitch"])
 
+    def _led(self, state: str, **kw):
+        """복도 표시등(8x8 LED 등)용 진행 상황. doorface/progress (보존 안 함)
+        state: start(통화 거는 중) ready(카메라 준비) prog(n/need 일치) pass fail skip idle"""
+        mq = getattr(self.s, "mqtt", None)
+        if mq:
+            try:
+                mq.pub("progress", {"s": state, **kw, "t": round(time.time(), 2)}, retain=False)
+            except Exception:  # noqa: BLE001
+                pass
+
     def _judge(self, f, persons, M, owner, m):
         """얼굴 하나를 등록된 사람들과 비교해 통과 여부 판정."""
         qok = self._qok(f, m)
+        # 폰 경로는 조금 더 작은(먼) 얼굴도 허용 — 폰이 두 번째 확인 수단이라서
+        qok_l = self._qok(f, {**m, "min_face": min(m["min_face"], m.get("min_face_phone", m["min_face"]))})
         sims = M @ f.embedding
         per = np.full(len(persons), -1.0, np.float32)
         np.maximum.at(per, owner, sims)
@@ -421,14 +471,26 @@ class Scanner:
         ssim = float(per[order[1]]) if len(order) > 1 else -1.0
         p = persons[b]
         pol = p.get("policy") or "phone"
-        margin_ok = qok and (bsim - ssim) >= m["min_margin"]
-        pass_l = bool(margin_ok and bsim >= m["thr_phone"])    # 가벼운 기준 (폰과 함께)
+        margin = (bsim - ssim) >= m["min_margin"]
+        margin_ok = qok and margin
+        pass_l = bool(qok_l and margin and bsim >= m["thr_phone"])    # 가벼운 기준 (폰과 함께)
         pass_s = bool(margin_ok and bsim >= m["thr_strict"])   # 엄격 기준 (얼굴만)
         thr = m["thr_strict"] if pol == "strict" else m["thr_phone"]
         return {"person": p, "pid": p["id"], "name": p["name"], "sim": round(bsim, 3),
                 "second": round(ssim, 3), "thr": thr, "policy": pol,
                 "pass": pass_s if pol == "strict" else pass_l, "pass_l": pass_l, "pass_s": pass_s,
-                "qok": bool(qok), "q": f.quality}
+                "qok": bool(qok), "qok_l": bool(qok_l), "q": f.quality}
+
+    async def _phone_cached(self, p, cache):
+        ok, at = cache.get(p["id"], (False, 0.0))
+        if ok or time.time() - at < 3:
+            return ok
+        try:
+            ok, _ = await self._phone_ok(p)
+        except Exception:  # noqa: BLE001
+            ok = False
+        cache[p["id"]] = (ok, time.time())
+        return ok
 
     async def _phone_ok(self, p):
         ent = (p.get("phone_entity") or "").strip()
