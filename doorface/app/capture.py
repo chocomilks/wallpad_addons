@@ -69,10 +69,15 @@ def remote_header(warmup: int, call: bool) -> str:
     req = soap_request_b64()
     lines = [f"REQ='{req}'"]
     if call:
+        # 통화 걸기는 백그라운드로: 끝날 때까지(수 초) 기다리지 않고 바로 프레임 요청을 시작함.
+        # 영상이 준비되기 전 요청은 빈 프레임으로 돌아오고, 준비되는 즉시 첫 사진을 받음.
+        # 걸린 시간은 stderr로 남김(@@B 시작 끝, /proc/uptime 기준) — 프레임 출력(stdout)과 섞이지 않게
         lines.append(
-            "adb shell 'am broadcast -a com.commax.sipua.NEW_OUTGOING_CALL "
-            "--es android.intent.extra.PHONE_NUMBER \"#201\"' </dev/null >/dev/null 2>&1")
-        lines.append(f"sleep {int(warmup)}")
+            "( read a _ </proc/uptime; adb shell 'am broadcast -a com.commax.sipua.NEW_OUTGOING_CALL "
+            "--es android.intent.extra.PHONE_NUMBER \"#201\"' </dev/null >/dev/null 2>&1; "
+            "read b _ </proc/uptime; echo \"@@B $a $b\" >&2 ) &")
+        if int(warmup) > 0:
+            lines.append(f"sleep {int(warmup)}")
     # 월패드 쪽 명령은 작은따옴표로 감싸 망고 셸이 $를 풀지 않게 하고, $REQ만 망고에서 끼워 넣음.
     # cmxmm이 파일을 다 쓸 때까지(크기가 멈출 때까지) 기다린 뒤 base64로 내보냄 — 덜 써진 JPEG 방지.
     f = REMOTE_FILE
@@ -170,6 +175,8 @@ class Capturer:
 
         buf: list[str] | None = None
         t0 = time.time()
+        ready_at = None
+        first_ok = None
         tf = t0
         i = 0
         try:
@@ -180,6 +187,9 @@ class Capturer:
                 if not line:
                     break
                 s = line.decode(errors="replace").strip()
+                if s == "@@READY" and ready_at is None:
+                    ready_at = time.time() - t0     # SSH 접속 + 망고 셸 준비까지
+                    continue
                 if s.startswith("@@F"):
                     buf = []
                     tf = time.time()
@@ -197,12 +207,18 @@ class Capturer:
                     elif data[-2:] != b"\xff\xd9":
                         yield {**info, "jpg": None, "status": "partial"}
                     else:
+                        if first_ok is None:
+                            first_ok = info["at"]
+                            log.info("준비 시간: SSH %.2f초, 첫 사진 %.2f초 (빈 응답 %d번)",
+                                     ready_at or -1, first_ok, i)
                         yield {**info, "jpg": data, "status": "ok"}
                     i += 1
                     if i >= n:
                         break
                     # 영상이 아직 안 나오는 동안은 바로 다시 요청, 나온 뒤엔 pace만큼 쉼
-                    if pace and data[:2] == b"\xff\xd8":
+                    if data[:2] != b"\xff\xd8":
+                        await asyncio.sleep(0.2)   # 영상 준비 전: 월패드에 요청이 몰리지 않게 살짝 쉼
+                    elif pace:
                         # 쉬는 동안에도 0.1초마다 다시 확인 — 방금 프레임에서 얼굴이 잡히면 바로 다음 프레임 요청
                         d, waited = pace(), 0.0
                         while waited < d and pace() > 0:
@@ -228,8 +244,17 @@ class Capturer:
             except Exception:  # noqa: BLE001
                 pass
             await p.wait()
-            if err.strip():
-                log.info("ssh: %s", err.decode(errors="replace").strip()[-300:])
+            txt = err.decode(errors="replace")
+            for ln in txt.splitlines():
+                if ln.startswith("@@B "):
+                    try:
+                        _, a, b = ln.split()
+                        log.info("통화 걸기(am broadcast) %.2f초", float(b) - float(a))
+                    except ValueError:
+                        pass
+            rest = "\n".join(ln for ln in txt.splitlines() if not ln.startswith("@@B ")).strip()
+            if rest:
+                log.info("ssh: %s", rest[-300:])
 
     async def hangup(self) -> str:
         """통화 중이면 끊음. 반환: ended / none(통화 없음) / fail / unknown / error"""
