@@ -287,7 +287,7 @@ class Scanner:
                     if j["sim"] > best_seen["sim"] and j["name"]:
                         best_seen = {"name": j["name"], "sim": j["sim"]}
                 any_qok = any(j["qok"] for j in judged)
-                _bump(streak, miss, passing, any_qok)
+                _bump(streak, miss, passing, any(j["qok_l"] for j in judged))
                 _bump(streak_s, miss_s, passing_s, any_qok)
 
                 j0 = judged[0]   # 가장 큰 얼굴 (화면 표시 호환용)
@@ -333,7 +333,11 @@ class Scanner:
                 for pid, j in sorted(cands.items(), key=lambda kv: -kv[1]["sim"]):
                     p = j["person"]
                     pol = p.get("policy") or "phone"
-                    phone_ready = pol in ("phone", "adaptive") and streak.get(pid, 0) >= m["consec_phone"]
+                    # 빠른 통과: 정상 크기 얼굴이 fast_sim 이상이면 폰 확인 후 1장으로 통과
+                    fast = (float(m.get("fast_sim") or 0) > 0 and pid in passing and j["qok"]
+                            and passing[pid]["sim"] >= float(m["fast_sim"]))
+                    phone_ready = pol in ("phone", "adaptive") and (
+                        streak.get(pid, 0) >= m["consec_phone"] or fast)
                     face_ready = pol in ("strict", "adaptive") and streak_s.get(pid, 0) >= m["consec_strict"]
                     via = None
                     if phone_ready:
@@ -353,7 +357,8 @@ class Scanner:
                     decision = {"result": "match", "person": p["name"], "person_id": pid,
                                 "policy": pol, "via": via, "sim": j["sim"],
                                 "streak": streak.get(pid, 0) if via == "phone" else streak_s.get(pid, 0),
-                                "faces_max": faces_max}
+                                "faces_max": faces_max,
+                                "fast": bool(via == "phone" and fast and streak.get(pid, 0) < m["consec_phone"])}
                     break
                 if decision:
                     break
@@ -455,6 +460,8 @@ class Scanner:
     def _judge(self, f, persons, M, owner, m):
         """얼굴 하나를 등록된 사람들과 비교해 통과 여부 판정."""
         qok = self._qok(f, m)
+        # 폰 경로는 조금 더 작은(먼) 얼굴도 허용 — 폰이 두 번째 확인 수단이라서
+        qok_l = self._qok(f, {**m, "min_face": min(m["min_face"], m.get("min_face_phone", m["min_face"]))})
         sims = M @ f.embedding
         per = np.full(len(persons), -1.0, np.float32)
         np.maximum.at(per, owner, sims)
@@ -464,14 +471,15 @@ class Scanner:
         ssim = float(per[order[1]]) if len(order) > 1 else -1.0
         p = persons[b]
         pol = p.get("policy") or "phone"
-        margin_ok = qok and (bsim - ssim) >= m["min_margin"]
-        pass_l = bool(margin_ok and bsim >= m["thr_phone"])    # 가벼운 기준 (폰과 함께)
+        margin = (bsim - ssim) >= m["min_margin"]
+        margin_ok = qok and margin
+        pass_l = bool(qok_l and margin and bsim >= m["thr_phone"])    # 가벼운 기준 (폰과 함께)
         pass_s = bool(margin_ok and bsim >= m["thr_strict"])   # 엄격 기준 (얼굴만)
         thr = m["thr_strict"] if pol == "strict" else m["thr_phone"]
         return {"person": p, "pid": p["id"], "name": p["name"], "sim": round(bsim, 3),
                 "second": round(ssim, 3), "thr": thr, "policy": pol,
                 "pass": pass_s if pol == "strict" else pass_l, "pass_l": pass_l, "pass_s": pass_s,
-                "qok": bool(qok), "q": f.quality}
+                "qok": bool(qok), "qok_l": bool(qok_l), "q": f.quality}
 
     async def _phone_cached(self, p, cache):
         ok, at = cache.get(p["id"], (False, 0.0))
