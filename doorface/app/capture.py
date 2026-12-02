@@ -6,6 +6,7 @@ base64 텍스트로 흘려보내고, 여기서 한 장씩 디코딩해 넘긴다
 from __future__ import annotations
 
 import asyncio
+import re
 import base64
 import glob
 import logging
@@ -63,6 +64,49 @@ def hangup_script() -> str:
     ]) + "\n"
 
 
+def persist_header(req: str) -> str:
+    """월패드 셸을 스캔 동안 열어 두는 부분(망고 셸에서 실행).
+    망고: FIFO로 adb shell 하나에 'dfw N' 줄을 보냄 → 월패드: 사진 1장 찍어 @@F..@@E로 출력.
+    매 장 adb 접속·월패드 셸 시작(실측 약 0.3초)을 없앰. 촬영은 여전히 한 장씩 차례로(카메라 서비스 동시 요청 없음).
+    준비되면 '@@WUP <EOI>'(EOI=1: 파일 끝 JPEG 표시로 완성 확인 가능)를 출력."""
+    f = REMOTE_FILE
+    wall_fn = (
+        'dfw() { echo "@@F $1"; read u0 _ </proc/uptime; '
+        'echo "$R" | busybox base64 -d | busybox nc -w 3 127.0.0.1 %d >/dev/null; '
+        "read u1 _ </proc/uptime; k=0; "
+        # 완성 확인: JPEG 끝 표시(FF D9)가 보이면 바로, 아니면 0.01초씩 다시 확인. 도구가 없으면 크기 비교(0.01초)
+        'if [ "$EOI" = 1 ]; then while [ $k -lt 30 ]; do '
+        "e=$(busybox tail -c 2 %s 2>/dev/null | busybox od -An -tx1 2>/dev/null | busybox tr -d ' \\r\\n'); "
+        '[ "$e" = ffd9 ] && break; busybox usleep 10000; k=$((k+1)); done; '
+        "else while [ $k -lt 30 ]; do a=$(busybox stat -c %%s %s 2>/dev/null); busybox usleep 10000; "
+        'b=$(busybox stat -c %%s %s 2>/dev/null); [ -n "$a" ] && [ "$a" = "$b" ] && [ "$a" -gt 0 ] && break; '
+        "k=$((k+1)); done; fi; "
+        "read u2 _ </proc/uptime; busybox base64 %s 2>/dev/null; read u3 _ </proc/uptime; busybox rm -f %s; "
+        'echo "@@T $u0 $u1 $u2 $u3"; echo "@@E $1"; }'
+    ) % (CMXMM_PORT, f, f, f, f, f)
+    eoi_test = ("busybox printf '\\377\\331' >/tmp/df_t 2>/dev/null; "
+                "e=$(busybox tail -c 2 /tmp/df_t 2>/dev/null | busybox od -An -tx1 2>/dev/null | busybox tr -d ' \\r\\n'); "
+                'if [ "$e" = ffd9 ]; then EOI=1; else EOI=0; fi; busybox rm -f /tmp/df_t; echo "@@WUP $EOI"')
+    return "\n".join([
+        "pw_start() {",
+        "  rm -f /tmp/df_in; mkfifo /tmp/df_in || return 1",
+        # adb 출력은 망고 셸의 출력(→ SSH → 애드온)으로 그대로 흘려보냄
+        "  adb shell </tmp/df_in 2>&1 &",
+        "  PW=$!",
+        "  exec 3>/tmp/df_in",
+        "  cat >&3 <<'DFEOF'",
+        "busybox stty -echo 2>/dev/null; PS1=''; PS2=''",
+        f"R='{req}'",
+        wall_fn,
+        eoi_test,
+        "DFEOF",
+        "}",
+        'pw() { echo "dfw $1" >&3; }',
+        "pq() { exec 3>&- 2>/dev/null; kill $PW 2>/dev/null; rm -f /tmp/df_in; }",
+        "pw_start",
+    ]) + "\n"
+
+
 def remote_header(warmup: int, call: bool) -> str:
     """망고 셸에 먼저 보내는 부분: 통화 걸기 + 프레임 1장 찍는 함수 cap 정의.
     이후 애드온이 'cap N' 줄을 하나씩 보내 프레임을 요청함 — 요청 간격을 애드온이 조절할 수 있음."""
@@ -114,6 +158,8 @@ class Capturer:
         self._standby = None
         self._kick: asyncio.Event | None = None
         self._standby_task = None
+        self._persist_off_until = 0.0   # 월패드 셸 열어 두기가 실패하면 잠시 예전 방식으로
+        self._partial = 0               # 잘린 사진 누적(애드온 시작 이후) — 완성 확인 간격 점검용
 
     # ---------- SSH 키 ----------
     async def ensure_key(self):
@@ -265,16 +311,68 @@ class Capturer:
         treq = time.time()
         tf = t0
         i = 0
+        # 월패드 셸 열어 두기: 설정이 켜져 있고, 최근에 실패한 적이 없을 때만 시도
+        persist = bool(self.settings.get()["capture"].get("persistent", True)) and \
+            time.time() >= self._persist_off_until
+        eoi = None
+        PERSIST_WAIT = 2.0          # 월패드 셸 준비(@@WUP) 대기 한도
+        FRAME_LIMIT = 4.0           # 열어 둔 셸에서 한 장이 이 시간 안에 안 오면 예전 방식으로 전환
+
+        def fall_back(why: str):
+            nonlocal persist
+            persist = False
+            # 한 번 실패하면 10분 동안은 바로 예전 방식으로 (매 스캔 2초씩 버리지 않게)
+            self._persist_off_until = time.time() + 600
+            log.warning("월패드 셸 열어 두기 실패(%s) → 사진마다 새로 접속하는 방식으로 진행", why)
+
+        async def request(k: int):
+            nonlocal treq
+            treq = time.time()
+            await send(f"pw {k}\n" if persist else f"cap {k}\n")
+
         try:
             await send(remote_header(warmup, call))
-            treq = time.time()
-            await send("cap 0\n")
+            if persist:
+                await send(persist_header(soap_request_b64()))
+                deadline = time.time() + PERSIST_WAIT
+                while persist and eoi is None:
+                    left = deadline - time.time()
+                    if left <= 0:
+                        await send("pq\n")
+                        fall_back("준비 응답 없음")
+                        break
+                    try:
+                        line = await asyncio.wait_for(p.stdout.readline(), left)
+                    except asyncio.TimeoutError:
+                        continue
+                    if not line:
+                        break
+                    mt = re.search(r"@@WUP ([01])\b", line.decode(errors="replace"))
+                    if mt:      # (월패드 셸이 입력을 되울려도 '@@WUP $EOI'는 숫자가 아니라 걸리지 않음)
+                        eoi = mt.group(1) == "1"
+            await request(0)
             while True:
-                line = await asyncio.wait_for(p.stdout.readline(), warmup + 20)
+                # 첫 사진 전에는 월패드가 영상 준비까지 요청을 붙잡고 있을 수 있어(실측 최대 3.7초) 넉넉히
+                timeout = (FRAME_LIMIT if first_ok is not None else 8.0) if persist else warmup + 20
+                try:
+                    line = await asyncio.wait_for(p.stdout.readline(), timeout)
+                except asyncio.TimeoutError:
+                    if persist:
+                        # 열어 둔 셸이 멈춤 → 정리하고 같은 장을 예전 방식으로 다시 요청
+                        await send("pq\n")
+                        fall_back(f"{i}번째 사진 응답 없음")
+                        buf = None
+                        await request(i)
+                        continue
+                    raise
                 if not line:
                     break
-                s = line.decode(errors="replace").strip()
-                if s == "@@READY":
+                txt = line.decode(errors="replace").strip()
+                # 월패드 대화형 셸의 프롬프트 등이 앞에 붙을 수 있어 표시는 줄 안에서 찾음
+                # (base64 문자에는 @가 없어 사진 데이터와 섞이지 않음)
+                at = txt.find("@@")
+                s = txt[at:] if at >= 0 else txt
+                if s == "@@READY" or s.startswith("@@WUP"):
                     continue
                 if s.startswith("@@T "):
                     try:
@@ -284,11 +382,18 @@ class Capturer:
                         wp = None
                     continue
                 if s.startswith("@@F"):
+                    # 다른 장의 늦은 출력(전환 직후 등)은 무시
+                    if s.split()[1:2] != [str(i)]:
+                        buf = None
+                        continue
                     buf = []
                     tf = time.time()
-                    lag.append(tf - treq)    # 요청을 보낸 뒤 망고 셸이 실행을 시작하기까지
+                    lag.append(tf - treq)    # 요청을 보낸 뒤 실행이 시작되기까지
                     wp = None
                 elif s.startswith("@@E"):
+                    if buf is None or s.split()[1:2] != [str(i)]:
+                        buf = None
+                        continue
                     data = b""
                     try:
                         data = base64.b64decode("".join(buf or []), validate=False)
@@ -303,12 +408,15 @@ class Capturer:
                     if data[:2] != b"\xff\xd8":
                         yield {**info, "jpg": None, "status": "empty"}
                     elif data[-2:] != b"\xff\xd9":
+                        self._partial += 1
                         yield {**info, "jpg": None, "status": "partial"}
                     else:
                         if first_ok is None:
                             first_ok = info["at"]
-                            log.info("준비 시간: SSH %.2f초(%s), 첫 사진 %.2f초 (빈 응답 %d번)",
-                                     ready_at, "미리 연결" if warm else "새 연결", first_ok, i)
+                            log.info("준비 시간: SSH %.2f초(%s), 첫 사진 %.2f초 (빈 응답 %d번), 월패드 셸 %s",
+                                     ready_at, "미리 연결" if warm else "새 연결", first_ok, i,
+                                     ("열어 둠(끝 표시 확인)" if eoi else "열어 둠(크기 비교)") if persist
+                                     else "사진마다 새로 접속")
                         yield {**info, "jpg": data, "status": "ok"}
                     i += 1
                     if i >= n:
@@ -322,12 +430,13 @@ class Capturer:
                         while waited < d and pace() > 0:
                             await asyncio.sleep(0.1)
                             waited += 0.1
-                    treq = time.time()
-                    await send(f"cap {i}\n")
+                    await request(i)
                 elif buf is not None and s:
                     buf.append(s)
         finally:
             try:
+                if persist:
+                    p.stdin.write(b"pq\n")
                 p.stdin.write(b"exit\n")
                 p.stdin.close()
             except Exception:  # noqa: BLE001
@@ -347,9 +456,10 @@ class Capturer:
                 # 첫 장은 영상 준비 대기가 섞이므로 둘째 장부터 평균 (한 장뿐이면 그 장)
                 use = stages[1:] or stages
                 avg = {k: sum(x[k] for x in use) / len(use) for k in use[0]}
-                log.info("사진 단계별 평균(%d장): 촬영 %.2f초, 파일 확인 %.2f초, 전송 %.2f초, 연결·기타 %.2f초, 요청 지연 %.2f초",
+                log.info("사진 단계별 평균(%d장): 촬영 %.2f초, 파일 확인 %.2f초, 전송 %.2f초, 연결·기타 %.2f초, "
+                         "요청 지연 %.2f초 (잘린 사진 누적 %d장)",
                          len(use), avg["shot"], avg["wait"], avg["send"], avg["other"],
-                         sum(lag[1:] or lag) / max(len(lag[1:] or lag), 1))
+                         sum(lag[1:] or lag) / max(len(lag[1:] or lag), 1), self._partial)
             txt = err.decode(errors="replace")
             for ln in txt.splitlines():
                 if ln.startswith("@@B "):
