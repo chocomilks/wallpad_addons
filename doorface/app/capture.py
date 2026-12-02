@@ -314,6 +314,7 @@ class Capturer:
         first_ok = None
         wp = None
         m_f = m_pend_f = m_pend_e = None   # 망고 도착 시각(@@M)
+        queued = -1      # 미리 넣어 둔 요청의 장 번호 (월패드 셸이 앞 장을 끝내자마자 이어서 찍음)
         stages: list[dict] = []    # 정상 프레임의 단계별 시간
         lag: list[float] = []
         treq = time.time()
@@ -376,6 +377,7 @@ class Capturer:
                         # 열어 둔 셸이 멈춤 → 정리하고 같은 장을 예전 방식으로 다시 요청
                         await send("pq\n")
                         fall_back(f"{i}번째 사진 응답 없음")
+                        queued = -1
                         buf = None
                         await request(i)
                         continue
@@ -413,8 +415,15 @@ class Capturer:
                         continue
                     buf = []
                     tf = time.time()
-                    lag.append(tf - treq)    # 요청을 보낸 뒤 실행이 시작되기까지
+                    if queued != i:
+                        lag.append(tf - treq)    # 요청을 보낸 뒤 실행이 시작되기까지 (미리 넣은 요청은 제외)
                     wp = None
+                    # 미리 넣기: 얼굴이 보이는 중(쉬지 않고 찍는 중)이면 이 장이 오는 동안 다음 장 요청을 넣어 둠.
+                    # 월패드 셸은 명령을 하나씩 차례로 실행하므로 촬영이 겹치지 않음(카메라 서비스 동시 요청 없음).
+                    # 와이파이가 잠깐 느려져도 다음 촬영은 멈추지 않고, 찍어 둔 사진이 이어서 도착함
+                    if persist and i + 1 < n and first_ok is not None and (not pace or pace() <= 0):
+                        queued = i + 1
+                        await send(f"pw {queued}\n")
                     m_f, m_pend_f, m_pend_e = m_pend_f, None, None
                 elif s.startswith("@@E"):
                     if buf is None or s.split()[1:2] != [str(i)]:
@@ -453,6 +462,8 @@ class Capturer:
                     i += 1
                     if i >= n:
                         break
+                    if persist and queued == i:
+                        continue        # 이미 넣어 둔 요청이 월패드에서 진행 중
                     # 영상이 아직 안 나오는 동안은 바로 다시 요청, 나온 뒤엔 pace만큼 쉼
                     if data[:2] != b"\xff\xd8":
                         await asyncio.sleep(0.2)   # 영상 준비 전: 월패드에 요청이 몰리지 않게 살짝 쉼
