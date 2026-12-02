@@ -43,28 +43,42 @@ def soap_getref_b64() -> str:
     return base64.b64encode(req.encode()).decode()
 
 
-def hangup_script() -> str:
+def hangup_script(late: bool = False) -> str:
     """#201 모니터링 통화 끊기.
     월패드 '통화' 버튼 신호(ledaction.CONV)는 모니터링 중엔 1번째=응답(양방향 음성), 2번째=끊기.
-    통화가 없을 때 보내면 통화 화면을 새로 띄우므로, getRef로 통화 중일 때만 보냄."""
+    통화가 없을 때 보내면 번호 누르는 화면(통화 화면)을 새로 띄우므로, 매번 getRef로 통화 중일 때만 보냄.
+    월패드는 #201 통화를 약 25~30초에 스스로 끊음 — 그 순간과 겹치면 신호가 통화 끝난 뒤에 도착해 번호 화면이 뜸:
+      - late(통화 시작 후 23초 넘음): 아예 보내지 않고 월패드가 스스로 끊게 둠
+      - 1번째 신호 뒤 통화가 이미 끝났으면 2번째는 보내지 않음
+      - 끝에 화면 포커스를 확인해 번호 화면(Dial)이 떠 있으면 뒤로 가기로 닫음"""
     conv = "adb shell 'am broadcast -a com.commax.service.system.ledaction.CONV' </dev/null >/dev/null 2>&1"
-    return "\n".join([
+    focus = ("fix(){ f=$(adb shell 'dumpsys window windows | busybox grep -m1 mCurrentFocus' </dev/null | tr -d '\\r'); "
+             'echo "@@FOCUS $f"; case "$f" in *[Dd]ial*) adb shell input keyevent 4 </dev/null; echo "@@FIX back";; esac; }')
+    lines = [
         f"G='{soap_getref_b64()}'",
         "ref(){ adb shell 'echo '\"$G\"' | busybox base64 -d | busybox nc -w 3 127.0.0.1 %d' </dev/null "
         "| tr -d '\\r' | sed -n 's/.*<out>\\([0-9]*\\)<.*/\\1/p'; }" % CMXMM_PORT,
+        focus,
         'r=$(ref); echo "@@REF0 ${r:-?}"',
         '[ -n "$r" ] || { echo "@@DONE unknown"; exit 0; }',
         '[ "$r" -gt 0 ] || { echo "@@DONE none"; exit 0; }',
-        f"{conv}; sleep 1; {conv}; sleep 1",
+    ]
+    if late:
+        lines.append('echo "@@DONE late"; sleep 8; fix; exit 0')   # 월패드가 스스로 끊은 뒤 화면만 확인
+    lines += [
+        f"{conv}; sleep 1",
         'r=$(ref); echo "@@REF1 ${r:-?}"',
-        'if [ -n "$r" ] && [ "$r" -gt 0 ]; then',
-        f"  {conv}; sleep 1; r=$(ref); echo \"@@REF2 ${{r:-?}}\"",
-        "fi",
+        # 1번째 신호 뒤 이미 끊겼으면(월패드 자동 종료와 겹침) 2번째를 보내지 않음
+        'if [ -n "$r" ] && [ "$r" -eq 0 ]; then echo "@@DONE ended_auto"; sleep 1; fix; exit 0; fi',
+        f"{conv}; sleep 1",
+        'r=$(ref); echo "@@REF2 ${r:-?}"',
         'if [ -n "$r" ] && [ "$r" -eq 0 ]; then echo "@@DONE ended"; else echo "@@DONE fail"; fi',
-    ]) + "\n"
+        "fix",
+    ]
+    return "\n".join(lines) + "\n"
 
 
-def persist_header(req: str) -> str:
+def persist_header(req: str, stamp: bool = True) -> str:
     """월패드 셸을 스캔 동안 열어 두는 부분(망고 셸에서 실행).
     망고: FIFO로 adb shell 하나에 'dfw N' 줄을 보냄 → 월패드: 사진 1장 찍어 @@F..@@E로 출력.
     매 장 adb 접속·월패드 셸 시작(실측 약 0.3초)을 없앰. 촬영은 여전히 한 장씩 차례로(카메라 서비스 동시 요청 없음).
@@ -91,7 +105,13 @@ def persist_header(req: str) -> str:
         "pw_start() {",
         "  rm -f /tmp/df_in; mkfifo /tmp/df_in || return 1",
         # adb 출력은 망고 셸의 출력(→ SSH → 애드온)으로 그대로 흘려보냄
-        "  adb shell </tmp/df_in 2>&1 &",
+        # awk: 월패드의 @@F/@@E 줄이 망고에 닿은 시각(망고 /proc/uptime)을 @@M 줄로 앞에 붙임 →
+        # 지연이 월패드→망고(adb/USB) 구간인지, 망고→애드온(SSH/와이파이) 구간인지 나눠 볼 수 있음.
+        # 사진 데이터 줄은 모아 두었다가 표시 줄(@@...)이 올 때 한꺼번에 내보냄(fflush)
+        ("  adb shell </tmp/df_in 2>&1 | awk '{ if ($0 ~ /@@[FE] [0-9]/) { getline u < \"/proc/uptime\"; "
+         "close(\"/proc/uptime\"); split(u, a, \" \"); m = ($0 ~ /@@F/) ? \"F\" : \"E\"; "
+         "print \"@@M \" m \" \" a[1] } print; if ($0 ~ /@@/) fflush() }' &") if stamp
+        else "  adb shell </tmp/df_in 2>&1 &",
         "  PW=$!",
         "  exec 3>/tmp/df_in",
         "  cat >&3 <<'DFEOF'",
@@ -159,6 +179,7 @@ class Capturer:
         self._kick: asyncio.Event | None = None
         self._standby_task = None
         self._persist_off_until = 0.0   # 월패드 셸 열어 두기가 실패하면 잠시 예전 방식으로
+        self._stamp_ok = True           # 망고 awk 도착 시각 표시가 동작하는지 (안 되면 표시 없이 열어 두기)
         self._partial = 0               # 잘린 사진 누적(애드온 시작 이후) — 완성 확인 간격 점검용
 
     # ---------- SSH 키 ----------
@@ -306,6 +327,8 @@ class Capturer:
         buf: list[str] | None = None
         first_ok = None
         wp = None
+        m_f = m_pend_f = m_pend_e = None   # 망고 도착 시각(@@M)
+        queued = -1      # 미리 넣어 둔 요청의 장 번호 (월패드 셸이 앞 장을 끝내자마자 이어서 찍음)
         stages: list[dict] = []    # 정상 프레임의 단계별 시간
         lag: list[float] = []
         treq = time.time()
@@ -318,9 +341,16 @@ class Capturer:
         PERSIST_WAIT = 2.0          # 월패드 셸 준비(@@WUP) 대기 한도
         FRAME_LIMIT = 4.0           # 열어 둔 셸에서 한 장이 이 시간 안에 안 오면 예전 방식으로 전환
 
+        stamp = self._stamp_ok
+
         def fall_back(why: str):
             nonlocal persist
             persist = False
+            if stamp and why == "준비 응답 없음":
+                # 망고 awk 표시 단계 때문일 수 있음 → 다음 스캔은 표시 없이 다시 열어 두기 시도
+                self._stamp_ok = False
+                log.warning("월패드 셸 준비 응답 없음 → 다음부터 망고 도착 시각 표시 없이 시도")
+                return
             # 한 번 실패하면 10분 동안은 바로 예전 방식으로 (매 스캔 2초씩 버리지 않게)
             self._persist_off_until = time.time() + 600
             log.warning("월패드 셸 열어 두기 실패(%s) → 사진마다 새로 접속하는 방식으로 진행", why)
@@ -333,7 +363,7 @@ class Capturer:
         try:
             await send(remote_header(warmup, call))
             if persist:
-                await send(persist_header(soap_request_b64()))
+                await send(persist_header(soap_request_b64(), stamp))
                 deadline = time.time() + PERSIST_WAIT
                 while persist and eoi is None:
                     left = deadline - time.time()
@@ -361,6 +391,7 @@ class Capturer:
                         # 열어 둔 셸이 멈춤 → 정리하고 같은 장을 예전 방식으로 다시 요청
                         await send("pq\n")
                         fall_back(f"{i}번째 사진 응답 없음")
+                        queued = -1
                         buf = None
                         await request(i)
                         continue
@@ -373,6 +404,16 @@ class Capturer:
                 at = txt.find("@@")
                 s = txt[at:] if at >= 0 else txt
                 if s == "@@READY" or s.startswith("@@WUP"):
+                    continue
+                if s.startswith("@@M "):
+                    try:
+                        _, kind, val = s.split()[:3]
+                        if kind == "F":
+                            m_pend_f = float(val)
+                        else:
+                            m_pend_e = float(val)
+                    except ValueError:
+                        pass
                     continue
                 if s.startswith("@@T "):
                     try:
@@ -388,8 +429,16 @@ class Capturer:
                         continue
                     buf = []
                     tf = time.time()
-                    lag.append(tf - treq)    # 요청을 보낸 뒤 실행이 시작되기까지
+                    if queued != i:
+                        lag.append(tf - treq)    # 요청을 보낸 뒤 실행이 시작되기까지 (미리 넣은 요청은 제외)
                     wp = None
+                    # 미리 넣기: 얼굴이 보이는 중(쉬지 않고 찍는 중)이면 이 장이 오는 동안 다음 장 요청을 넣어 둠.
+                    # 월패드 셸은 명령을 하나씩 차례로 실행하므로 촬영이 겹치지 않음(카메라 서비스 동시 요청 없음).
+                    # 와이파이가 잠깐 느려져도 다음 촬영은 멈추지 않고, 찍어 둔 사진이 이어서 도착함
+                    if persist and i + 1 < n and first_ok is not None and (not pace or pace() <= 0):
+                        queued = i + 1
+                        await send(f"pw {queued}\n")
+                    m_f, m_pend_f, m_pend_e = m_pend_f, None, None
                 elif s.startswith("@@E"):
                     if buf is None or s.split()[1:2] != [str(i)]:
                         buf = None
@@ -403,8 +452,14 @@ class Capturer:
                     now = time.time()
                     info = {"cap": round(now - tf, 2), "at": round(now - t0, 2)}
                     if wp and data[:2] == b"\xff\xd8":
-                        # 연결·기타 = 망고에서 잰 한 장 시간 - 월패드 안에서 쓴 시간 (adb 접속, 망고→애드온 전달 등)
-                        stages.append({**wp, "other": (now - tf) - sum(wp.values())})
+                        # 연결·기타 = 애드온에서 잰 한 장 시간 - 월패드 안에서 쓴 시간
+                        st = {**wp, "other": (now - tf) - sum(wp.values()), "first": first_ok is None}
+                        if m_f is not None and m_pend_e is not None:
+                            # 월패드 셸 열어 둠 모드: 망고 도착 시각으로 나눔
+                            on_mango = m_pend_e - m_f                    # 망고에서 본 한 장 시간
+                            st["usb"] = on_mango - sum(wp.values())      # 월패드→망고 (adb·USB)
+                            st["net"] = (now - tf) - on_mango            # 망고→애드온 (SSH·와이파이·애드온 처리)
+                        stages.append(st)
                     if data[:2] != b"\xff\xd8":
                         yield {**info, "jpg": None, "status": "empty"}
                     elif data[-2:] != b"\xff\xd9":
@@ -421,6 +476,8 @@ class Capturer:
                     i += 1
                     if i >= n:
                         break
+                    if persist and queued == i:
+                        continue        # 이미 넣어 둔 요청이 월패드에서 진행 중
                     # 영상이 아직 안 나오는 동안은 바로 다시 요청, 나온 뒤엔 pace만큼 쉼
                     if data[:2] != b"\xff\xd8":
                         await asyncio.sleep(0.2)   # 영상 준비 전: 월패드에 요청이 몰리지 않게 살짝 쉼
@@ -453,13 +510,27 @@ class Capturer:
                 pass
             await p.wait()
             if stages:
-                # 첫 장은 영상 준비 대기가 섞이므로 둘째 장부터 평균 (한 장뿐이면 그 장)
-                use = stages[1:] or stages
-                avg = {k: sum(x[k] for x in use) / len(use) for k in use[0]}
-                log.info("사진 단계별 평균(%d장): 촬영 %.2f초, 파일 확인 %.2f초, 전송 %.2f초, 연결·기타 %.2f초, "
-                         "요청 지연 %.2f초 (잘린 사진 누적 %d장)",
-                         len(use), avg["shot"], avg["wait"], avg["send"], avg["other"],
-                         sum(lag[1:] or lag) / max(len(lag[1:] or lag), 1), self._partial)
+                # 첫 장은 영상 준비 대기가 섞이므로 평균에서 뺌 (첫 장뿐이면 평균 생략)
+                use = [x for x in stages if not x["first"]]
+                lag2 = lag[1:]
+                if use:
+                    avg = {k: sum(x[k] for x in use) / len(use) for k in ("shot", "wait", "send", "other")}
+                    split = ""
+                    sp = [x for x in use if "usb" in x]
+                    if sp:
+                        split = " [연결·기타 = 월패드→망고 %.2f초 + 망고→애드온 %.2f초]" % (
+                            sum(x["usb"] for x in sp) / len(sp), sum(x["net"] for x in sp) / len(sp))
+                    log.info("사진 단계별 평균(%d장): 촬영 %.2f초, 파일 확인 %.2f초, 전송 %.2f초, 연결·기타 %.2f초%s, "
+                             "요청 지연 %.2f초 (잘린 사진 누적 %d장)",
+                             len(use), avg["shot"], avg["wait"], avg["send"], avg["other"], split,
+                             sum(lag2) / max(len(lag2), 1), self._partial)
+                else:
+                    log.info("사진 단계별 평균: 첫 사진뿐이라 생략 (첫 사진은 영상 준비 대기가 섞임)")
+                # 느린 사진은 한 장씩 남김 — 어느 구간에서 막혔는지 바로 보이게
+                for k, x in enumerate(stages):
+                    if not x["first"] and x["other"] > 1.0:
+                        log.info("느린 사진 %d번째: 연결·기타 %.2f초%s", k + 1, x["other"],
+                                 " (월패드→망고 %.2f초, 망고→애드온 %.2f초)" % (x["usb"], x["net"]) if "usb" in x else "")
             txt = err.decode(errors="replace")
             for ln in txt.splitlines():
                 if ln.startswith("@@B "):
@@ -472,21 +543,22 @@ class Capturer:
             if rest:
                 log.info("ssh: %s", rest[-300:])
 
-    async def hangup(self) -> str:
-        """통화 중이면 끊음. 반환: ended / none(통화 없음) / fail / unknown / error"""
+    async def hangup(self, late: bool = False) -> str:
+        """통화 중이면 끊음. 반환: ended / ended_auto / late / none(통화 없음) / fail / unknown / error"""
         if self.mock_dir:
             return "none"
         try:
-            p = await asyncio.create_subprocess_exec(
-                *self._ssh_cmd(), stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-            out, _ = await asyncio.wait_for(p.communicate(hangup_script().encode()), 30)
+            # 미리 열어 둔 SSH 연결을 써서 바로 시작(새 접속 0.6~3초를 줄여 월패드 자동 종료와 겹칠 여지를 줄임)
+            p, _ = await self._take()
+            out, _ = await asyncio.wait_for(p.communicate(hangup_script(late).encode()), 30)
         except Exception as e:  # noqa: BLE001
             log.warning("통화 끊기 실패: %s", e)
             return "error"
         text = out.decode(errors="replace")
         status = next((ln.split()[1] for ln in text.splitlines() if ln.startswith("@@DONE")), "error")
-        refs = " ".join(ln.strip() for ln in text.splitlines() if ln.startswith("@@REF"))
+        refs = " ".join(ln.strip() for ln in text.splitlines() if ln.startswith(("@@REF", "@@FOCUS", "@@FIX")))
+        if "@@FIX" in text:
+            log.warning("통화 끊은 뒤 번호 화면이 떠 있어 닫음 (%s)", refs)
         log.info("통화 끊기: %s (%s)", status, refs)
         return status
 
