@@ -144,7 +144,8 @@ class Scanner:
                  "cap_sum": 0.0}
         sess["capture"] = stats
         auto_like = mode in ("auto", "test")
-        call_limit = float(cap.get("call_limit", 28))
+        # 월패드 자동 종료(25~30초) 전에 끝내고 통화를 끊도록 최대 20초(예전 설정 28초도 20초로 제한)
+        call_limit = min(float(cap.get("call_limit", 20)), 20.0)
         if auto_like:
             # 월패드가 #201 통화를 약 30초에 끊으므로 그 안에서 끝냄
             hard_limit = call_limit
@@ -412,7 +413,9 @@ class Scanner:
 
     async def _hangup(self, sess):
         try:
-            sess["hangup"] = await self.s.capturer.hangup()
+            # 통화 시작(≈스캔 시작) 후 23초가 넘었으면 월패드 자동 종료(25~30초)와 겹칠 수 있어 직접 끊지 않음
+            late = time.time() - sess.get("started", time.time()) > 23
+            sess["hangup"] = await self.s.capturer.hangup(late=late)
         except Exception as e:  # noqa: BLE001
             sess["hangup"] = f"error: {e}"
 

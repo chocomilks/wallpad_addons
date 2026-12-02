@@ -279,7 +279,7 @@ const MATCH=[['thr_phone','얼굴+폰: 유사도 기준',.3,.8,.01],['consec_pho
   ['max_yaw','정면도 한계(좌우, 0=정면)',.1,.8,.01],['max_pitch','정면도 한계(상하)',.1,.8,.01],
   ['det_size','검출 입력 크기(작을수록 빠름)',320,640,160]];
 const CAP=[['warmup','호출 후 영상 대기(초)',0,5,1],['window_sec','판정 창: 얼굴이 보인 뒤(초)',4,25,1],
-  ['idle_interval','얼굴 보이기 전 촬영 간격(초)',0,3,.25],['call_limit','통화 시작부터 최대 촬영(초)',10,30,1],['max_frames','등록 촬영 최대 프레임',10,120,5]];
+  ['idle_interval','얼굴 보이기 전 촬영 간격(초)',0,3,.25],['call_limit','통화 시작부터 최대 촬영(초, 최대 20)',10,20,1],['max_frames','등록 촬영 최대 프레임',10,120,5]];
 function sliders(el,defs,vals,key){el.innerHTML=defs.map(([k,l,a,b,s])=>`<div class="row" style="margin:6px 0"><span style="width:210px">${l}</span>
   <input type="range" min="${a}" max="${b}" step="${s}" value="${vals[k]}" data-g="${key}" data-k="${k}"><b style="width:46px" id="v-${key}-${k}">${vals[k]}</b></div>`).join('');
   el.querySelectorAll('input').forEach(i=>i.oninput=()=>$(`#v-${key}-${i.dataset.k}`).textContent=i.value)}

@@ -43,25 +43,39 @@ def soap_getref_b64() -> str:
     return base64.b64encode(req.encode()).decode()
 
 
-def hangup_script() -> str:
+def hangup_script(late: bool = False) -> str:
     """#201 모니터링 통화 끊기.
     월패드 '통화' 버튼 신호(ledaction.CONV)는 모니터링 중엔 1번째=응답(양방향 음성), 2번째=끊기.
-    통화가 없을 때 보내면 통화 화면을 새로 띄우므로, getRef로 통화 중일 때만 보냄."""
+    통화가 없을 때 보내면 번호 누르는 화면(통화 화면)을 새로 띄우므로, 매번 getRef로 통화 중일 때만 보냄.
+    월패드는 #201 통화를 약 25~30초에 스스로 끊음 — 그 순간과 겹치면 신호가 통화 끝난 뒤에 도착해 번호 화면이 뜸:
+      - late(통화 시작 후 23초 넘음): 아예 보내지 않고 월패드가 스스로 끊게 둠
+      - 1번째 신호 뒤 통화가 이미 끝났으면 2번째는 보내지 않음
+      - 끝에 화면 포커스를 확인해 번호 화면(Dial)이 떠 있으면 뒤로 가기로 닫음"""
     conv = "adb shell 'am broadcast -a com.commax.service.system.ledaction.CONV' </dev/null >/dev/null 2>&1"
-    return "\n".join([
+    focus = ("fix(){ f=$(adb shell 'dumpsys window windows | busybox grep -m1 mCurrentFocus' </dev/null | tr -d '\\r'); "
+             'echo "@@FOCUS $f"; case "$f" in *[Dd]ial*) adb shell input keyevent 4 </dev/null; echo "@@FIX back";; esac; }')
+    lines = [
         f"G='{soap_getref_b64()}'",
         "ref(){ adb shell 'echo '\"$G\"' | busybox base64 -d | busybox nc -w 3 127.0.0.1 %d' </dev/null "
         "| tr -d '\\r' | sed -n 's/.*<out>\\([0-9]*\\)<.*/\\1/p'; }" % CMXMM_PORT,
+        focus,
         'r=$(ref); echo "@@REF0 ${r:-?}"',
         '[ -n "$r" ] || { echo "@@DONE unknown"; exit 0; }',
         '[ "$r" -gt 0 ] || { echo "@@DONE none"; exit 0; }',
-        f"{conv}; sleep 1; {conv}; sleep 1",
+    ]
+    if late:
+        lines.append('echo "@@DONE late"; sleep 8; fix; exit 0')   # 월패드가 스스로 끊은 뒤 화면만 확인
+    lines += [
+        f"{conv}; sleep 1",
         'r=$(ref); echo "@@REF1 ${r:-?}"',
-        'if [ -n "$r" ] && [ "$r" -gt 0 ]; then',
-        f"  {conv}; sleep 1; r=$(ref); echo \"@@REF2 ${{r:-?}}\"",
-        "fi",
+        # 1번째 신호 뒤 이미 끊겼으면(월패드 자동 종료와 겹침) 2번째를 보내지 않음
+        'if [ -n "$r" ] && [ "$r" -eq 0 ]; then echo "@@DONE ended_auto"; sleep 1; fix; exit 0; fi',
+        f"{conv}; sleep 1",
+        'r=$(ref); echo "@@REF2 ${r:-?}"',
         'if [ -n "$r" ] && [ "$r" -eq 0 ]; then echo "@@DONE ended"; else echo "@@DONE fail"; fi',
-    ]) + "\n"
+        "fix",
+    ]
+    return "\n".join(lines) + "\n"
 
 
 def persist_header(req: str, stamp: bool = True) -> str:
@@ -529,21 +543,22 @@ class Capturer:
             if rest:
                 log.info("ssh: %s", rest[-300:])
 
-    async def hangup(self) -> str:
-        """통화 중이면 끊음. 반환: ended / none(통화 없음) / fail / unknown / error"""
+    async def hangup(self, late: bool = False) -> str:
+        """통화 중이면 끊음. 반환: ended / ended_auto / late / none(통화 없음) / fail / unknown / error"""
         if self.mock_dir:
             return "none"
         try:
-            p = await asyncio.create_subprocess_exec(
-                *self._ssh_cmd(), stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-            out, _ = await asyncio.wait_for(p.communicate(hangup_script().encode()), 30)
+            # 미리 열어 둔 SSH 연결을 써서 바로 시작(새 접속 0.6~3초를 줄여 월패드 자동 종료와 겹칠 여지를 줄임)
+            p, _ = await self._take()
+            out, _ = await asyncio.wait_for(p.communicate(hangup_script(late).encode()), 30)
         except Exception as e:  # noqa: BLE001
             log.warning("통화 끊기 실패: %s", e)
             return "error"
         text = out.decode(errors="replace")
         status = next((ln.split()[1] for ln in text.splitlines() if ln.startswith("@@DONE")), "error")
-        refs = " ".join(ln.strip() for ln in text.splitlines() if ln.startswith("@@REF"))
+        refs = " ".join(ln.strip() for ln in text.splitlines() if ln.startswith(("@@REF", "@@FOCUS", "@@FIX")))
+        if "@@FIX" in text:
+            log.warning("통화 끊은 뒤 번호 화면이 떠 있어 닫음 (%s)", refs)
         log.info("통화 끊기: %s (%s)", status, refs)
         return status
 
