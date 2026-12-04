@@ -574,7 +574,8 @@ class Capturer:
             log.warning("월패드 문열기 실패: %s", e)
             return False, f"error: {e}"
         line = next((ln for ln in out.decode(errors="replace").splitlines() if ln.startswith("@@OPEN")), "")
-        ok = "200 OK" in line and "Fault" not in line
+        # gSOAP 응답: 상태줄(200) 또는 응답 요소가 있고 Fault가 없으면 성공. 빈 응답(연결 실패)은 실패
+        ok = (" 200 " in line or "reqCheckEventResponse" in line) and "Fault" not in line
         body = line[line.find("<"):] if "<" in line else ""
         resp = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", body)).strip()[-120:]
         log.info("월패드 문열기: %s %.2f초 (%s, 응답 %s)", "성공" if ok else "실패", time.time() - t0,

@@ -100,6 +100,7 @@ class Scanner:
             self._pool = {}       # 자동 보강 후보 {pid: [{sim, emb, aligned, q}]} (메모리에만)
             self._scores = []     # 프레임별 가장 큰 얼굴 [유사도, 크기, 1등 이름] — 기준 맞추기용 기록(사진 없음)
             self._ab = []         # 화질 보정 비교용 얼굴 (메모리에만, 스캔 뒤 점수만 계산)
+            self._dec_i = 0       # 판정이 난 프레임 번호
             st = self.s.settings.get()
             cap, m = st["capture"], st["match"]
             n = int(frames or cap["max_frames"])
@@ -160,7 +161,10 @@ class Scanner:
                     and result.get("via") == "phone" and result.get("faces_max") == 1
                     and st["match"].get("auto_enrich") and (st["door"].get("sensor") or "").strip()
                     and self._pool.get(result.get("person_id"))):
-                asyncio.create_task(self._enrich(result["person_id"], self._pool[result["person_id"]], st))
+                # 판정 직전 연속 구간(판정 프레임과 그 앞 3장)만 — 스캔 초반에 혼자 지나간 다른 사람 사진이 섞이지 않게
+                pool = [c for c in self._pool[result["person_id"]] if c["i"] >= self._dec_i - 3]
+                if pool:
+                    asyncio.create_task(self._enrich(result["person_id"], pool, st))
             await self.s.notify_scanning(False)
             return result
 
@@ -325,7 +329,7 @@ class Scanner:
                         pool = self._pool.setdefault(judged[0]["pid"], [])
                         if len(pool) < 12:
                             pool.append({"sim": judged[0]["sim"], "emb": faces[0].embedding,
-                                         "aligned": faces[0].aligned, "q": faces[0].quality})
+                                         "aligned": faces[0].aligned, "q": faces[0].quality, "i": idx})
                     if st.get("ab_enhance") and judged[0]["qok_l"] and len(self._ab) < 20 \
                             and faces[0].kps is not None:
                         self._ab.append({"pid": judged[0]["pid"], "name": judged[0]["name"],
@@ -399,6 +403,7 @@ class Scanner:
                             via = "face"
                     if via is None:
                         continue    # 폰이 아직 안 잡힘 / 엄격 기준 미달 → 창 안에서 계속 시도
+                    self._dec_i = idx
                     decision = {"result": "match", "person": p["name"], "person_id": pid,
                                 "policy": pol, "via": via, "sim": j["sim"],
                                 "streak": streak.get(pid, 0) if via == "phone" else streak_s.get(pid, 0),
@@ -532,7 +537,9 @@ class Scanner:
             if not len(M):
                 return
             # 대비 보정 갤러리: 저장된 정렬 얼굴에 같은 보정을 해서 임베딩 (샘플별 캐시)
-            cache = getattr(self, "_gcl", {})
+            if getattr(self, "_gcl_eng", None) is not self.s.engine:   # 모델이 바뀌면 예전 임베딩은 못 씀
+                self._gcl, self._gcl_eng = {}, self.s.engine
+            cache = self._gcl
             rows = [smp["id"] for p in persons for smp in p["samples"]]
             files = [(smp["id"], smp["file"]) for p in persons for smp in p["samples"] if smp["id"] not in cache]
 
