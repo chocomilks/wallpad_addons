@@ -160,6 +160,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;p
   <div class="card">
     <h2>튜닝용 저장</h2>
     <label class="row"><input type="checkbox" id="sTune"> 실제 스캔 프레임을 7일간 저장 (기준 맞추는 기간에만)</label>
+    <label class="row" style="margin-top:6px"><input type="checkbox" id="sAb"> 화질 보정 비교 기록 — 판정은 원본 그대로, 스캔이 끝난 뒤 같은 얼굴을 줄무늬 제거·대비 보정한 점수만 따로 기록 (사진 없음, 인식 속도 영향 없음)</label>
     <div class="row" style="margin-top:8px"><span class="mut" id="sTuneInfo"></span><button class="btn danger" id="sTuneClr">저장분 모두 삭제</button></div>
   </div>
   <div class="row"><button class="btn pri" id="sSave">설정 저장</button><span id="sSaved" class="ok"></span></div>
@@ -291,10 +292,10 @@ function sliders(el,defs,vals,key){el.innerHTML=defs.map(([k,l,a,b,s])=>`<div cl
 async function fillSettings(){await loadStatus();const s=ST.settings;
   $('#sHost').value=s.mango.host;$('#sPort').value=s.mango.port;$('#sUser').value=s.mango.user;$('#sKey').textContent=ST.pubkey;
   sliders($('#sMatch'),MATCH,s.match,'match');sliders($('#sCap'),CAP,s.capture,'capture');
-  $('#sHang').checked=s.capture.hangup!==false;$('#sPersist').checked=s.capture.persistent!==false;$('#sScript').value=s.door.script;$('#sDoor').value=s.door.sensor||'';$('#sCool').value=s.door.cooldown??180;$('#sUnk').value=s.door.on_unknown||'skip';$('#sWpOpen').checked=!!s.door.wallpad_open;$('#sEnrich').checked=!!s.match.auto_enrich;$('#sTune').checked=s.tuning_save;
+  $('#sHang').checked=s.capture.hangup!==false;$('#sPersist').checked=s.capture.persistent!==false;$('#sScript').value=s.door.script;$('#sDoor').value=s.door.sensor||'';$('#sCool').value=s.door.cooldown??180;$('#sUnk').value=s.door.on_unknown||'skip';$('#sWpOpen').checked=!!s.door.wallpad_open;$('#sEnrich').checked=!!s.match.auto_enrich;$('#sTune').checked=s.tuning_save;$('#sAb').checked=!!s.ab_enhance;
   const t=await api('tuning');$('#sTuneInfo').textContent=`저장된 스캔 ${t.sessions}건`}
 $('#sSave').onclick=async()=>{const p={mango:{host:$('#sHost').value.trim(),port:+$('#sPort').value||22,user:$('#sUser').value.trim()||'root'},
-  match:{},capture:{},door:{script:$('#sScript').value.trim(),sensor:$('#sDoor').value.trim(),cooldown:+$('#sCool').value||0,on_unknown:$('#sUnk').value,wallpad_open:$('#sWpOpen').checked},tuning_save:$('#sTune').checked};
+  match:{},capture:{},door:{script:$('#sScript').value.trim(),sensor:$('#sDoor').value.trim(),cooldown:+$('#sCool').value||0,on_unknown:$('#sUnk').value,wallpad_open:$('#sWpOpen').checked},tuning_save:$('#sTune').checked,ab_enhance:$('#sAb').checked};
   $$('#t-settings input[type=range]').forEach(i=>p[i.dataset.g][i.dataset.k]=+i.value);
   p.match.auto_enrich=$('#sEnrich').checked;
   p.capture.hangup=$('#sHang').checked;p.capture.persistent=$('#sPersist').checked;

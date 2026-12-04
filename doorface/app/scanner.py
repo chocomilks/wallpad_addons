@@ -15,6 +15,8 @@ import cv2
 import numpy as np
 
 from . import ha
+from .engine import align, clahe, deinterlace
+from .store import Events
 
 log = logging.getLogger("doorface.scan")
 
@@ -82,6 +84,7 @@ class Scanner:
             self._phone_only = False
             self._pool = {}       # 자동 보강 후보 {pid: [{sim, emb, aligned, q}]} (메모리에만)
             self._scores = []     # 프레임별 가장 큰 얼굴 [유사도, 크기, 1등 이름] — 기준 맞추기용 기록(사진 없음)
+            self._ab = []         # 화질 보정 비교용 얼굴 (메모리에만, 스캔 뒤 점수만 계산)
             st = self.s.settings.get()
             cap, m = st["capture"], st["match"]
             n = int(frames or cap["max_frames"])
@@ -132,9 +135,12 @@ class Scanner:
             # #201 모니터링 통화를 걸었으면 끝나고 바로 끊음 (월패드 타임아웃까지 두지 않음)
             if st["capture"].get("hangup", True) and sess.get("capture") is not None:
                 asyncio.create_task(self._hangup(sess))
+            ev = None
             if mode != "enroll":
-                self.s.events.add(result)
+                ev = self.s.events.add(result)
                 await self.s.notify_result(result)
+            if ev and self._ab:
+                asyncio.create_task(self._ab_eval(ev, self._ab))
             if (mode == "auto" and result.get("result") == "match" and result.get("opened")
                     and result.get("via") == "phone" and result.get("faces_max") == 1
                     and st["match"].get("auto_enrich") and (st["door"].get("sensor") or "").strip()
@@ -304,6 +310,12 @@ class Scanner:
                         if len(pool) < 12:
                             pool.append({"sim": judged[0]["sim"], "emb": faces[0].embedding,
                                          "aligned": faces[0].aligned, "q": faces[0].quality})
+                    if st.get("ab_enhance") and judged[0]["qok_l"] and len(self._ab) < 20 \
+                            and faces[0].kps is not None:
+                        self._ab.append({"pid": judged[0]["pid"], "name": judged[0]["name"],
+                                         "sim": judged[0]["sim"], "size": judged[0]["q"]["size"],
+                                         "aligned": faces[0].aligned,
+                                         "di": align(deinterlace(img), faces[0].kps)})
                 _bump(streak, miss, passing, any(j["qok_l"] for j in judged))
                 _bump(streak_s, miss_s, passing_s, any_qok)
 
@@ -492,6 +504,54 @@ class Scanner:
                          p["name"], len(pool))
         except Exception as e:  # noqa: BLE001
             log.warning("자동 보강 실패: %s", e)
+
+    async def _ab_eval(self, ev, items):
+        """화질 보정 비교: 같은 얼굴을 원본 / 줄무늬 제거(di) / 대비 보정(cl) / 둘 다(dc)로 비교한 점수를 ab.jsonl 에 기록.
+        판정에는 쓰지 않음. 다음 스캔이 시작되면 끝날 때까지 기다렸다가 계산(인식 속도에 영향 없게)."""
+        try:
+            await asyncio.sleep(2)
+            while self.lock.locked():
+                await asyncio.sleep(1)
+            persons, M, owner = self.s.people.gallery()
+            if not len(M):
+                return
+            # 대비 보정 갤러리: 저장된 정렬 얼굴에 같은 보정을 해서 임베딩 (샘플별 캐시)
+            cache = getattr(self, "_gcl", {})
+            rows, todo = [], []
+            for p in persons:
+                for smp in p["samples"]:
+                    rows.append(smp["id"])
+                    if smp["id"] not in cache:
+                        img = cv2.imread(os.path.join(self.s.people.dir, smp["file"]))
+                        if img is not None:
+                            todo.append((smp["id"], clahe(img)))
+            for k in range(0, len(todo), 8):
+                part = todo[k:k + 8]
+                embs = await asyncio.to_thread(self.s.engine.embed_crops, [c for _, c in part])
+                cache.update({sid: e.astype(np.float32) for (sid, _), e in zip(part, embs)})
+            self._gcl = cache
+            Mcl = np.array([cache.get(r, np.zeros(M.shape[1], np.float32)) for r in rows], np.float32)
+            pidx = {p["id"]: i for i, p in enumerate(persons)}
+            out = []
+            for it in items:
+                while self.lock.locked():
+                    await asyncio.sleep(1)
+                k = pidx.get(it["pid"])
+                if k is None:
+                    continue
+                e = await asyncio.to_thread(self.s.engine.embed_crops,
+                                            [it["di"], clahe(it["aligned"]), clahe(it["di"])])
+                sel = owner == k
+                out.append([it["sim"], round(float((M[sel] @ e[0]).max()), 3),
+                            round(float((Mcl[sel] @ e[1]).max()), 3), round(float((Mcl[sel] @ e[2]).max()), 3),
+                            it["size"], it["name"]])
+            if out:
+                if not hasattr(self, "_abstore"):
+                    self._abstore = Events(self.s.data_dir, fname="ab.jsonl")
+                self._abstore.add({"ev_ts": ev["ts"], "result": ev.get("result"), "person": ev.get("person"),
+                                   "via": ev.get("via"), "rows": out})
+        except Exception as e:  # noqa: BLE001
+            log.warning("화질 보정 비교 기록 실패: %s", e)
 
     async def _hangup(self, sess):
         try:

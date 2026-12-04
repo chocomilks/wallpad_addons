@@ -118,6 +118,20 @@ def align(img: np.ndarray, kps: np.ndarray) -> np.ndarray:
     return cv2.warpAffine(img, M, (112, 112), borderValue=0.0)
 
 
+def deinterlace(img: np.ndarray) -> np.ndarray:
+    """아날로그(인터레이스) 영상의 줄무늬 제거: 한쪽 필드(짝수 줄)만 써서 세로로 늘림. 좌표는 그대로."""
+    h, w = img.shape[:2]
+    return cv2.resize(img[::2], (w, h), interpolation=cv2.INTER_LINEAR)
+
+
+def clahe(bgr: np.ndarray) -> np.ndarray:
+    """밝기(L) 채널만 국소 대비 보정."""
+    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
+    l, a, b = cv2.split(lab)
+    l = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4)).apply(l)
+    return cv2.cvtColor(cv2.merge((l, a, b)), cv2.COLOR_LAB2BGR)
+
+
 def quality(img: np.ndarray, f: Face) -> dict:
     """정면도·선명도·크기. yaw/pitch는 5점 기반 근사값(0=정면, 1≈심한 측면)."""
     le, re, nose, ml, mr = f.kps
@@ -159,6 +173,10 @@ class Engine:
             self.bench["rec"] = int((time.time() - t) * 1000)
         self.bench["threads"] = os.cpu_count()
         return self.bench
+
+    def embed_crops(self, crops: list[np.ndarray]) -> np.ndarray:
+        with self.lock:
+            return self.rec.embed(crops)
 
     def analyze(self, img: np.ndarray, det_size=320, det_thresh=0.5, max_faces=1) -> list[Face]:
         with self.lock:
