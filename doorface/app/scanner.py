@@ -321,7 +321,7 @@ class Scanner:
                 if mode != "enroll":
                     self._scores.append([judged[0]["sim"], judged[0]["q"]["size"], judged[0]["name"],
                                          *_nose_ratio(faces[0].kps)])
-                    if len(faces) == 1 and judged[0]["pass_l"] and judged[0]["qok"]:
+                    if len(faces) == 1 and judged[0]["pass_l"] and judged[0]["qok_p"]:
                         pool = self._pool.setdefault(judged[0]["pid"], [])
                         if len(pool) < 12:
                             pool.append({"sim": judged[0]["sim"], "emb": faces[0].embedding,
@@ -331,7 +331,8 @@ class Scanner:
                         self._ab.append({"pid": judged[0]["pid"], "name": judged[0]["name"],
                                          "sim": judged[0]["sim"], "size": judged[0]["q"]["size"],
                                          "aligned": faces[0].aligned,
-                                         "di": align(deinterlace(img), faces[0].kps)})
+                                         "di": align(deinterlace(img), faces[0].kps),
+                                         "img": img, "bbox": faces[0].bbox})
                 _bump(streak, miss, passing, any(j["qok_l"] for j in judged))
                 _bump(streak_s, miss_s, passing_s, any_qok)
 
@@ -379,7 +380,7 @@ class Scanner:
                     p = j["person"]
                     pol = p.get("policy") or "phone"
                     # 빠른 통과: 정상 크기 얼굴이 fast_sim 이상이면 폰 확인 후 1장으로 통과
-                    fast = (float(m.get("fast_sim") or 0) > 0 and pid in passing and j["qok"]
+                    fast = (float(m.get("fast_sim") or 0) > 0 and pid in passing and j["qok_p"]
                             and passing[pid]["sim"] >= float(m["fast_sim"]))
                     phone_ready = pol in ("phone", "adaptive") and (
                         streak.get(pid, 0) >= m["consec_phone"] or fast)
@@ -560,12 +561,15 @@ class Scanner:
                 k = pidx.get(it["pid"])
                 if k is None:
                     continue
-                e = await asyncio.to_thread(lambda it=it: self.s.engine.embed_crops(
-                    [it["di"], clahe(it["aligned"]), clahe(it["di"])]))
+                def work(it=it):
+                    kr = self.s.engine.refine_kps(it["img"], it["bbox"])
+                    rf = align(it["img"], kr) if kr is not None else it["aligned"]
+                    return self.s.engine.embed_crops([it["di"], clahe(it["aligned"]), clahe(it["di"]), rf])
+                e = await asyncio.to_thread(work)
                 sel = owner == k
                 out.append([it["sim"], round(float((M[sel] @ e[0]).max()), 3),
                             round(float((Mcl[sel] @ e[1]).max()), 3), round(float((Mcl[sel] @ e[2]).max()), 3),
-                            it["size"], it["name"]])
+                            it["size"], it["name"], round(float((M[sel] @ e[3]).max()), 3)])
             if out:
                 if not hasattr(self, "_abstore"):
                     self._abstore = Events(self.s.data_dir, fname="ab.jsonl")
@@ -637,6 +641,9 @@ class Scanner:
         ssim = float(per[order[1]]) if len(order) > 1 else -1.0
         p = persons[b]
         pol = p.get("policy") or "phone"
+        # 사람별 최소 크기(아이 등): 폰 경로·빠른 통과·자동 보강에만. 얼굴 단독(엄격)은 전체 기준 그대로
+        pmin = int(p.get("min_face") or 0)
+        qok_p = self._qok(f, {**m, "min_face": pmin}) if pmin else qok
         margin = (bsim - ssim) >= m["min_margin"]
         margin_ok = qok and margin
         pass_l = bool(qok_l and margin and bsim >= m["thr_phone"])    # 가벼운 기준 (폰과 함께)
@@ -645,7 +652,7 @@ class Scanner:
         return {"person": p, "pid": p["id"], "name": p["name"], "sim": round(bsim, 3),
                 "second": round(ssim, 3), "thr": thr, "policy": pol,
                 "pass": pass_s if pol == "strict" else pass_l, "pass_l": pass_l, "pass_s": pass_s,
-                "qok": bool(qok), "qok_l": bool(qok_l), "q": f.quality}
+                "qok": bool(qok), "qok_l": bool(qok_l), "qok_p": bool(qok_p), "q": f.quality}
 
     async def _phone_cached(self, p, cache):
         ok, at = cache.get(p["id"], (False, 0.0))

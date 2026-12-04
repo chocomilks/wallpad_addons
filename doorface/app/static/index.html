@@ -260,7 +260,8 @@ async function loadPeople(){PEOPLE=await api('people');const box=$('#pList');box
       <label class="row" style="gap:4px"><input type="checkbox" class="en" ${p.enabled?'checked':''}>사용</label><span class="sp"></span>
       <label class="btn">사진 업로드<input type="file" accept="image/*" class="up hide"></label><button class="btn danger del">삭제</button></div>
       <div class="row ph" style="margin-top:8px"><label class="f">폰 근접 엔티티<input class="pe" value="${esc(p.phone_entity)}" placeholder="sensor.my_iphone_ble" style="width:220px"></label>
-      <label class="f">통과 상태값(쉼표 구분)<input class="ps" value="${esc(p.phone_states)}" style="width:160px"></label></div>
+      <label class="f">통과 상태값(쉼표 구분)<input class="ps" value="${esc(p.phone_states)}" style="width:160px"></label>
+      <label class="f" title="아이처럼 얼굴이 작게 찍히는 사람: 폰 확인 경로·1장 통과·자동 보강에서만 이 크기부터 인정 (얼굴 단독은 전체 기준)">최소 얼굴 크기(px, 비우면 전체 설정)<input class="mf" type="number" min="0" max="200" value="${p.min_face||''}" style="width:80px"></label></div>
       <div class="faces">${p.samples.map(s=>`<div><img src="api/faces/${s.file}" title="${s.q.size}px${s.auto?' · 자동 추가':''}"${s.auto?' style="outline:2px dashed #4a9;outline-offset:-2px"':''}><button data-s="${s.id}">×</button></div>`).join('')||'<span class="mut">사진 없음</span>'}</div>`;
     const pol=c.querySelector('.pol');pol.value=p.policy||'phone';c.querySelector('.ph').classList.toggle('hide',p.policy==='strict');
     const save=async patch=>{await api('people/'+p.id,{method:'PATCH',body:patch});loadStatus()};
@@ -269,6 +270,7 @@ async function loadPeople(){PEOPLE=await api('people');const box=$('#pList');box
     c.querySelector('.en').onchange=e=>save({enabled:e.target.checked});
     c.querySelector('.pe').onchange=e=>save({phone_entity:e.target.value.trim()});
     c.querySelector('.ps').onchange=e=>save({phone_states:e.target.value});
+    c.querySelector('.mf').onchange=e=>save({min_face:+e.target.value||0});
     c.querySelector('.del').onclick=async()=>{if(confirm(p.name+' 님과 사진을 모두 삭제할까요?')){await api('people/'+p.id,{method:'DELETE'});loadPeople();loadStatus()}};
     c.querySelector('.up').onchange=async e=>{const fd=new FormData();fd.append('file',e.target.files[0]);
       try{await api(`people/${p.id}/upload`,{method:'POST',body:fd,headers:{}});loadPeople();loadStatus()}catch(er){alert(er.message)}};
