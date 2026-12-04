@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include "esp_err.h"
 
-#define FW_VERSION "0.1.2"
+#define FW_VERSION "0.1.3"
 
 // ---------- 설정 (NVS) ----------
 typedef struct {

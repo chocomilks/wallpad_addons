@@ -17,6 +17,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/queue.h"
 #include "app.h"
 
 static const char *TAG = "ble";
@@ -31,6 +32,53 @@ static esp_bd_addr_t s_peer;          // 인증된 상대(본딩 주소)
 static volatile int s_rssi;
 static esp_timer_handle_t s_guard_timer, s_pair_timer;
 static bool s_adv_data_ready;
+
+// HA(MQTT) 알림은 블루투스 콜백(작은 스택)에서 하지 않고 별도 작업으로 넘김.
+// 0.1.2까지 페어링 완료 순간 콜백 안에서 본딩 목록·센서 등록 메시지를 만들다 스택이 넘쳐 재부팅됨.
+typedef enum { N_BLE, N_BONDS, N_PAIRING } note_kind_t;
+typedef struct {
+    note_kind_t kind;
+    bool on;
+    char addr[18];
+} note_t;
+static QueueHandle_t s_noteq;
+
+static void note(note_kind_t kind, bool on, const char *addr)
+{
+    if (!s_noteq) {
+        return;
+    }
+    note_t n = {.kind = kind, .on = on};
+    if (addr) {
+        strlcpy(n.addr, addr, sizeof(n.addr));
+    }
+    if (xQueueSend(s_noteq, &n, 0) != pdTRUE) {
+        ESP_LOGW(TAG, "알림 대기열 가득 참");
+    }
+}
+
+static void note_task(void *arg)
+{
+    note_t n;
+    while (1) {
+        if (xQueueReceive(s_noteq, &n, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+        switch (n.kind) {
+        case N_BLE:
+            mqtt_pub_ble(n.on, n.on ? n.addr : NULL, 0);
+            break;
+        case N_BONDS:
+            mqtt_pub_bonds();
+            break;
+        case N_PAIRING:
+            mqtt_pub_pairing(n.on);
+            break;
+        }
+    }
+}
+
+static esp_ble_bond_dev_t s_bond_buf[8];   // 블루투스 콜백 안의 본딩 확인용(스택 대신)
 
 // 마우스 리포트 맵 (버튼 3개 + X/Y/휠) — 실제로 보내지는 않음
 static const uint8_t s_mouse_map[] = {
@@ -81,19 +129,18 @@ static void adv_start(void)
     }
 }
 
-static bool is_bonded(const uint8_t *bda)
+static bool is_bonded(const uint8_t *bda)   // 블루투스 콜백에서만 호출
 {
     int n = esp_ble_get_bond_device_num();
     if (n <= 0) {
         return false;
     }
-    esp_ble_bond_dev_t list[8];
     if (n > 8) {
         n = 8;
     }
-    esp_ble_get_bond_device_list(&n, list);
+    esp_ble_get_bond_device_list(&n, s_bond_buf);
     for (int i = 0; i < n; i++) {
-        if (memcmp(list[i].bd_addr, bda, 6) == 0) {
+        if (memcmp(s_bond_buf[i].bd_addr, bda, 6) == 0) {
             return true;
         }
     }
@@ -144,7 +191,7 @@ void ble_set_pairing(bool on)
     }
     ESP_LOGI(TAG, "페어링 모드 %s", on ? "켜짐(120초)" : "꺼짐");
     config_adv();   // 광고 플래그 갱신 → 설정 완료 이벤트에서 광고 재시작
-    mqtt_pub_pairing(on);
+    note(N_PAIRING, on, NULL);
 }
 
 bool ble_pairing(void) { return s_pairing; }
@@ -166,7 +213,7 @@ void ble_forget_all(void)
         esp_ble_gap_disconnect(s_conn_bda);
     }
     ESP_LOGW(TAG, "본딩 %d개 삭제", n);
-    mqtt_pub_bonds();
+    note(N_BONDS, false, NULL);
 }
 
 bool ble_connected(char *addr_out, int *rssi_out)
@@ -217,12 +264,12 @@ static void gap_cb(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *p)
         ESP_LOGI(TAG, "폰 연결·인증됨 %s%s", a, s_pairing ? " (새 본딩)" : "");
         if (s_pairing) {
             ble_set_pairing(false);
-            mqtt_pub_bonds();
+            note(N_BONDS, false, NULL);
         } else if (!was_bonded) {
-            mqtt_pub_bonds();
+            note(N_BONDS, false, NULL);
         }
         esp_ble_gap_read_rssi(s_conn_bda);
-        mqtt_pub_ble(true, a, 0);
+        note(N_BLE, true, a);
         break;
     }
     case ESP_GAP_BLE_READ_RSSI_COMPLETE_EVT:
@@ -258,7 +305,7 @@ static void gatts_cb(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_if, esp_ble
                 char a[18];
                 addr_to_str(s_peer, a);
                 ESP_LOGI(TAG, "폰 연결 끊김 %s (0x%x)", a, p->disconnect.reason);
-                mqtt_pub_ble(false, a, 0);
+                note(N_BLE, false, a);
             }
             adv_start();
         }
@@ -294,6 +341,8 @@ static void rssi_task(void *arg)
 
 void ble_start(void)
 {
+    s_noteq = xQueueCreate(8, sizeof(note_t));
+    xTaskCreate(note_task, "ble_note", 6144, NULL, 4, NULL);
     const esp_timer_create_args_t g = {.callback = guard_cb, .name = "ble_guard"};
     esp_timer_create(&g, &s_guard_timer);
     const esp_timer_create_args_t pt = {.callback = pair_timeout_cb, .name = "ble_pair"};
