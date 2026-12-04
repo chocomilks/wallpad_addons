@@ -133,6 +133,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;p
   <div class="card">
     <h2>판정 기준</h2>
     <div id="sMatch"></div>
+    <label class="row" style="margin-top:6px"><input type="checkbox" id="sEnrich"> 등록 사진 자동 보강 — 폰 확인으로 열리고 실제로 문이 열린 스캔에서(혼자 찍힌 경우만) 기존과 다른 얼굴을 최대 2장 추가 (점선 테두리 = 자동, ×로 지울 수 있음, 문 열림센서 필요)</label>
   </div>
   <div class="card">
     <h2>캡처</h2>
@@ -259,7 +260,7 @@ async function loadPeople(){PEOPLE=await api('people');const box=$('#pList');box
       <label class="btn">사진 업로드<input type="file" accept="image/*" class="up hide"></label><button class="btn danger del">삭제</button></div>
       <div class="row ph" style="margin-top:8px"><label class="f">폰 근접 엔티티<input class="pe" value="${esc(p.phone_entity)}" placeholder="sensor.my_iphone_ble" style="width:220px"></label>
       <label class="f">통과 상태값(쉼표 구분)<input class="ps" value="${esc(p.phone_states)}" style="width:160px"></label></div>
-      <div class="faces">${p.samples.map(s=>`<div><img src="api/faces/${s.file}" title="${s.q.size}px"><button data-s="${s.id}">×</button></div>`).join('')||'<span class="mut">사진 없음</span>'}</div>`;
+      <div class="faces">${p.samples.map(s=>`<div><img src="api/faces/${s.file}" title="${s.q.size}px${s.auto?' · 자동 추가':''}"${s.auto?' style="outline:2px dashed #4a9;outline-offset:-2px"':''}><button data-s="${s.id}">×</button></div>`).join('')||'<span class="mut">사진 없음</span>'}</div>`;
     const pol=c.querySelector('.pol');pol.value=p.policy||'phone';c.querySelector('.ph').classList.toggle('hide',p.policy==='strict');
     const save=async patch=>{await api('people/'+p.id,{method:'PATCH',body:patch});loadStatus()};
     c.querySelector('.nm').onchange=e=>save({name:e.target.value});
@@ -280,7 +281,8 @@ const MATCH=[['thr_phone','얼굴+폰: 유사도 기준',.3,.8,.01],['consec_pho
   ['min_margin','1등-2등 사람 최소 차이',0,.3,.01],['min_face','얼굴 최소 크기(px)',40,200,5],
   ['min_face_phone','얼굴+폰: 최소 크기(px, 걸어오는 중 먼 얼굴)',40,200,5],['fast_sim','얼굴+폰: 1장 통과 유사도 (0=끔)',0,.9,.01],
   ['max_yaw','정면도 한계(좌우, 0=정면)',.1,.8,.01],['max_pitch','정면도 한계(상하)',.1,.8,.01],
-  ['det_size','검출 입력 크기(작을수록 빠름)',320,640,160]];
+  ['det_size','검출 입력 크기(작을수록 빠름)',320,640,160],
+  ['enrich_max','자동 보강: 사람당 최대 사진',0,40,1],['enrich_min_sim','자동 보강: 후보 최소 유사도',.4,.8,.01],['enrich_dup','자동 보강: 중복으로 볼 유사도',.8,.98,.01]];
 const CAP=[['warmup','호출 후 영상 대기(초)',0,5,1],['window_sec','판정 창: 얼굴이 보인 뒤(초)',4,25,1],
   ['idle_interval','얼굴 보이기 전 촬영 간격(초)',0,3,.25],['call_limit','통화 시작부터 최대 촬영(초, 최대 20)',10,20,1],['max_frames','등록 촬영 최대 프레임',10,120,5]];
 function sliders(el,defs,vals,key){el.innerHTML=defs.map(([k,l,a,b,s])=>`<div class="row" style="margin:6px 0"><span style="width:210px">${l}</span>
@@ -289,11 +291,12 @@ function sliders(el,defs,vals,key){el.innerHTML=defs.map(([k,l,a,b,s])=>`<div cl
 async function fillSettings(){await loadStatus();const s=ST.settings;
   $('#sHost').value=s.mango.host;$('#sPort').value=s.mango.port;$('#sUser').value=s.mango.user;$('#sKey').textContent=ST.pubkey;
   sliders($('#sMatch'),MATCH,s.match,'match');sliders($('#sCap'),CAP,s.capture,'capture');
-  $('#sHang').checked=s.capture.hangup!==false;$('#sPersist').checked=s.capture.persistent!==false;$('#sScript').value=s.door.script;$('#sDoor').value=s.door.sensor||'';$('#sCool').value=s.door.cooldown??180;$('#sUnk').value=s.door.on_unknown||'skip';$('#sWpOpen').checked=!!s.door.wallpad_open;$('#sTune').checked=s.tuning_save;
+  $('#sHang').checked=s.capture.hangup!==false;$('#sPersist').checked=s.capture.persistent!==false;$('#sScript').value=s.door.script;$('#sDoor').value=s.door.sensor||'';$('#sCool').value=s.door.cooldown??180;$('#sUnk').value=s.door.on_unknown||'skip';$('#sWpOpen').checked=!!s.door.wallpad_open;$('#sEnrich').checked=!!s.match.auto_enrich;$('#sTune').checked=s.tuning_save;
   const t=await api('tuning');$('#sTuneInfo').textContent=`저장된 스캔 ${t.sessions}건`}
 $('#sSave').onclick=async()=>{const p={mango:{host:$('#sHost').value.trim(),port:+$('#sPort').value||22,user:$('#sUser').value.trim()||'root'},
   match:{},capture:{},door:{script:$('#sScript').value.trim(),sensor:$('#sDoor').value.trim(),cooldown:+$('#sCool').value||0,on_unknown:$('#sUnk').value,wallpad_open:$('#sWpOpen').checked},tuning_save:$('#sTune').checked};
   $$('#t-settings input[type=range]').forEach(i=>p[i.dataset.g][i.dataset.k]=+i.value);
+  p.match.auto_enrich=$('#sEnrich').checked;
   p.capture.hangup=$('#sHang').checked;p.capture.persistent=$('#sPersist').checked;
   await api('settings',{method:'POST',body:p});$('#sSaved').textContent='저장됨';setTimeout(()=>$('#sSaved').textContent='',1500);loadStatus()};
 $('#sTest').onclick=async()=>{await $('#sSave').onclick();const o=$('#sTestOut');o.classList.remove('hide');o.textContent='확인 중...';

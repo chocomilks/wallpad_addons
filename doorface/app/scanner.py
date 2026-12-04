@@ -80,6 +80,8 @@ class Scanner:
         async with self.lock:
             self._cancel = False
             self._phone_only = False
+            self._pool = {}       # 자동 보강 후보 {pid: [{sim, emb, aligned, q}]} (메모리에만)
+            self._scores = []     # 프레임별 가장 큰 얼굴 [유사도, 크기, 1등 이름] — 기준 맞추기용 기록(사진 없음)
             st = self.s.settings.get()
             cap, m = st["capture"], st["match"]
             n = int(frames or cap["max_frames"])
@@ -111,6 +113,8 @@ class Scanner:
                 result = {"result": "error", "detail": str(e)}
             if self._phone_only:
                 result["door_unknown"] = True    # 문 센서 이상으로 얼굴+폰 정책만 허용한 스캔
+            if mode != "enroll" and self._scores:
+                result["fs"] = self._scores[:40]
             result.update({"mode": mode, "trigger": trigger, "frames": len(sess["frames"]),
                            "duration": round(time.time() - sess["started"], 2),
                            "capture": sess.get("capture")})
@@ -131,6 +135,11 @@ class Scanner:
             if mode != "enroll":
                 self.s.events.add(result)
                 await self.s.notify_result(result)
+            if (mode == "auto" and result.get("result") == "match" and result.get("opened")
+                    and result.get("via") == "phone" and result.get("faces_max") == 1
+                    and st["match"].get("auto_enrich") and (st["door"].get("sensor") or "").strip()
+                    and self._pool.get(result.get("person_id"))):
+                asyncio.create_task(self._enrich(result["person_id"], self._pool[result["person_id"]], st))
             await self.s.notify_scanning(False)
             return result
 
@@ -288,6 +297,13 @@ class Scanner:
                     if j["sim"] > best_seen["sim"] and j["name"]:
                         best_seen = {"name": j["name"], "sim": j["sim"]}
                 any_qok = any(j["qok"] for j in judged)
+                if mode != "enroll":
+                    self._scores.append([judged[0]["sim"], judged[0]["q"]["size"], judged[0]["name"]])
+                    if len(faces) == 1 and judged[0]["pass_l"] and judged[0]["qok"]:
+                        pool = self._pool.setdefault(judged[0]["pid"], [])
+                        if len(pool) < 12:
+                            pool.append({"sim": judged[0]["sim"], "emb": faces[0].embedding,
+                                         "aligned": faces[0].aligned, "q": faces[0].quality})
                 _bump(streak, miss, passing, any(j["qok_l"] for j in judged))
                 _bump(streak_s, miss_s, passing_s, any_qok)
 
@@ -436,6 +452,46 @@ class Scanner:
             return {"result": "phone_missing", **phone_missing, "best": best_seen}
         faces_seen = sum(1 for x in sess["frames"] if x.get("face"))
         return {"result": "no_match" if faces_seen else "no_face", "best": best_seen}
+
+    async def _enrich(self, pid, pool, st):
+        """폰 확인으로 열린 스캔 뒤 실제로 문이 열리면(문 센서), 기존 사진과 다른 얼굴을 최대 2장 자동 등록."""
+        m, sensor = st["match"], st["door"]["sensor"].strip()
+        try:
+            t_end = time.time() + 30
+            while True:
+                ds = await ha.state(sensor)
+                if ds and ds.get("state") == "on":
+                    break
+                if time.time() > t_end:
+                    log.info("자동 보강 안 함: 30초 안에 현관문이 열리지 않음")
+                    return
+                await asyncio.sleep(0.5)
+            p = self.s.people.get(pid)
+            if not p:
+                return
+            E = np.array([x["emb"] for x in p["samples"]], np.float32)
+            dup = float(m.get("enrich_dup", 0.90))
+            picks = []
+            for c in sorted(pool, key=lambda c: -c["sim"]):
+                if c["sim"] < float(m.get("enrich_min_sim", 0.52)):
+                    continue
+                near = float((E @ c["emb"]).max()) if len(E) else 0.0
+                if near > dup or any(float(c["emb"] @ x["emb"]) > dup for x in picks):
+                    continue
+                picks.append({**c, "near": near})
+            picks = sorted(picks, key=lambda c: c["near"])[:2]    # 기존 사진과 가장 다른 것부터
+            for c in picks:
+                self.s.people.add_sample(pid, _jpg(c["aligned"], None, 95), c["emb"], c["q"], auto=True)
+            dropped = self.s.people.prune_auto(pid, int(m.get("enrich_max", 20)))
+            if picks:
+                log.info("등록 사진 자동 보강: %s +%d장 (유사도 %s, 기존과 최대 %s)%s", p["name"], len(picks),
+                         "/".join(f'{c["sim"]:.2f}' for c in picks), "/".join(f'{c["near"]:.2f}' for c in picks),
+                         f", 오래된 자동 사진 {dropped}장 정리" if dropped else "")
+            else:
+                log.info("자동 보강: %s 새로 추가할 만한 사진 없음 (후보 %d장 모두 기존과 비슷하거나 기준 미달)",
+                         p["name"], len(pool))
+        except Exception as e:  # noqa: BLE001
+            log.warning("자동 보강 실패: %s", e)
 
     async def _hangup(self, sess):
         try:

@@ -30,7 +30,12 @@ DEFAULT_SETTINGS = {
         "fast_sim": 0.60,       # 폰 확인 + 이 유사도 이상이면 1장으로 통과 (0 = 끔)
         "max_yaw": 0.35,        # 정면도 한계(0=정면)
         "max_pitch": 0.35,
-        "det_size": 320,        # 검출 입력 크기(작을수록 빠름, 문 앞 얼굴엔 320 충분)
+        "det_size": 320,
+        # 등록 사진 자동 보강: 폰으로 확인돼 열리고 실제로 문이 열린(문 센서) 스캔에서, 기존 사진과 다른 얼굴을 골라 추가
+        "auto_enrich": False,
+        "enrich_max": 20,       # 사람당 자동 추가 사진 최대(넘으면 오래된 자동 사진부터 지움, 직접 등록한 사진은 유지)
+        "enrich_min_sim": 0.52, # 이 유사도 이상인 사진만 후보
+        "enrich_dup": 0.90,     # 기존 사진과 이보다 비슷하면 중복이라 건너뜀        # 검출 입력 크기(작을수록 빠름, 문 앞 얼굴엔 320 충분)
     },
     "door": {"auto_open": False, "script": "script.doorface_open",
              "wallpad_open": False,  # 판정 즉시 월패드(cmxmm reqCheckEvent 33 = 문열림 버튼)로도 열기. 스크립트는 예비로 함께 실행
@@ -139,7 +144,7 @@ class People(JsonFile):
             self._cache = None
             return True
 
-    def add_sample(self, pid, jpg_bytes: bytes, emb: np.ndarray, q: dict):
+    def add_sample(self, pid, jpg_bytes: bytes, emb: np.ndarray, q: dict, auto: bool = False):
         with self.lock:
             p = self.get(pid)
             if not p:
@@ -149,6 +154,8 @@ class People(JsonFile):
             with open(os.path.join(self.dir, fn), "wb") as f:
                 f.write(jpg_bytes)
             s = {"id": sid, "file": fn, "q": q, "emb": [round(float(x), 6) for x in emb], "ts": time.time()}
+            if auto:
+                s["auto"] = True
             p["samples"].append(s)
             self.save()
             self._cache = None
@@ -170,6 +177,25 @@ class People(JsonFile):
             self.save()
             self._cache = None
             return True
+
+    def prune_auto(self, pid, keep: int) -> int:
+        """자동 추가 사진이 keep장을 넘으면 오래된 것부터 지움. 지운 수."""
+        with self.lock:
+            p = self.get(pid)
+            if not p:
+                return 0
+            autos = sorted((x for x in p["samples"] if x.get("auto")), key=lambda x: x.get("ts", 0))
+            drop = autos[:max(0, len(autos) - int(keep))]
+            for x in drop:
+                try:
+                    os.remove(os.path.join(self.dir, x["file"]))
+                except OSError:
+                    pass
+                p["samples"].remove(x)
+            if drop:
+                self.save()
+                self._cache = None
+            return len(drop)
 
     def gallery(self):
         """(person 목록, 임베딩 행렬, 행→사람 인덱스) — 활성 사람만."""
