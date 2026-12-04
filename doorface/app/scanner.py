@@ -59,6 +59,21 @@ def _annotate(img, faces, judged):
     return out
 
 
+def _nose_ratio(kps) -> list:
+    """입체 확인용: 코 위치를 (왼눈, 오른눈, 입 중앙) 삼각형 기준 좌표 (가로 a, 세로 b)로.
+    이 좌표는 평면을 어떻게 기울이고 돌리고 키워도(아핀 변환) 변하지 않음 → 사진·화면은 거의 고정,
+    진짜 얼굴은 코가 튀어나와 있어 고개를 조금만 돌려도 값이 움직임."""
+    if kps is None:
+        return [None, None]
+    le, re, nose, ml, mr = (np.asarray(k, np.float64) for k in kps)
+    mm = (ml + mr) / 2
+    A = np.stack([re - le, mm - le], axis=1)
+    if abs(np.linalg.det(A)) < 1e-6:
+        return [None, None]
+    a, b = np.linalg.solve(A, nose - le)
+    return [round(float(a), 3), round(float(b), 3)]
+
+
 class Scanner:
     def __init__(self, app_state):
         self.s = app_state          # engine/capturer/settings/people/events/notify
@@ -304,7 +319,8 @@ class Scanner:
                         best_seen = {"name": j["name"], "sim": j["sim"]}
                 any_qok = any(j["qok"] for j in judged)
                 if mode != "enroll":
-                    self._scores.append([judged[0]["sim"], judged[0]["q"]["size"], judged[0]["name"]])
+                    self._scores.append([judged[0]["sim"], judged[0]["q"]["size"], judged[0]["name"],
+                                         *_nose_ratio(faces[0].kps)])
                     if len(faces) == 1 and judged[0]["pass_l"] and judged[0]["qok"]:
                         pool = self._pool.setdefault(judged[0]["pid"], [])
                         if len(pool) < 12:
@@ -517,16 +533,21 @@ class Scanner:
                 return
             # 대비 보정 갤러리: 저장된 정렬 얼굴에 같은 보정을 해서 임베딩 (샘플별 캐시)
             cache = getattr(self, "_gcl", {})
-            rows, todo = [], []
-            for p in persons:
-                for smp in p["samples"]:
-                    rows.append(smp["id"])
-                    if smp["id"] not in cache:
-                        img = cv2.imread(os.path.join(self.s.people.dir, smp["file"]))
-                        if img is not None:
-                            todo.append((smp["id"], clahe(img)))
-            for k in range(0, len(todo), 8):
-                part = todo[k:k + 8]
+            rows = [smp["id"] for p in persons for smp in p["samples"]]
+            files = [(smp["id"], smp["file"]) for p in persons for smp in p["samples"] if smp["id"] not in cache]
+
+            def load():   # 파일 읽기·보정도 별도 스레드에서 (이벤트 루프를 붙잡지 않게)
+                out = []
+                for sid, fn in files:
+                    im = cv2.imread(os.path.join(self.s.people.dir, fn))
+                    if im is not None:
+                        out.append((sid, clahe(im)))
+                return out
+            todo = await asyncio.to_thread(load)
+            for k in range(0, len(todo), 4):
+                while self.lock.locked():
+                    await asyncio.sleep(1)
+                part = todo[k:k + 4]
                 embs = await asyncio.to_thread(self.s.engine.embed_crops, [c for _, c in part])
                 cache.update({sid: e.astype(np.float32) for (sid, _), e in zip(part, embs)})
             self._gcl = cache
@@ -539,8 +560,8 @@ class Scanner:
                 k = pidx.get(it["pid"])
                 if k is None:
                     continue
-                e = await asyncio.to_thread(self.s.engine.embed_crops,
-                                            [it["di"], clahe(it["aligned"]), clahe(it["di"])])
+                e = await asyncio.to_thread(lambda it=it: self.s.engine.embed_crops(
+                    [it["di"], clahe(it["aligned"]), clahe(it["di"])]))
                 sel = owner == k
                 out.append([it["sim"], round(float((M[sel] @ e[0]).max()), 3),
                             round(float((Mcl[sel] @ e[1]).max()), 3), round(float((Mcl[sel] @ e[2]).max()), 3),
