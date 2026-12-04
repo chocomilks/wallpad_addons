@@ -100,6 +100,7 @@ class Scanner:
             self._pool = {}       # 자동 보강 후보 {pid: [{sim, emb, aligned, q}]} (메모리에만)
             self._scores = []     # 프레임별 가장 큰 얼굴 [유사도, 크기, 1등 이름] — 기준 맞추기용 기록(사진 없음)
             self._ab = []         # 화질 보정 비교용 얼굴 (메모리에만, 스캔 뒤 점수만 계산)
+            self._dec_i = 0       # 판정이 난 프레임 번호
             st = self.s.settings.get()
             cap, m = st["capture"], st["match"]
             n = int(frames or cap["max_frames"])
@@ -160,7 +161,10 @@ class Scanner:
                     and result.get("via") == "phone" and result.get("faces_max") == 1
                     and st["match"].get("auto_enrich") and (st["door"].get("sensor") or "").strip()
                     and self._pool.get(result.get("person_id"))):
-                asyncio.create_task(self._enrich(result["person_id"], self._pool[result["person_id"]], st))
+                # 판정 직전 연속 구간(판정 프레임과 그 앞 3장)만 — 스캔 초반에 혼자 지나간 다른 사람 사진이 섞이지 않게
+                pool = [c for c in self._pool[result["person_id"]] if c["i"] >= self._dec_i - 3]
+                if pool:
+                    asyncio.create_task(self._enrich(result["person_id"], pool, st))
             await self.s.notify_scanning(False)
             return result
 
@@ -321,11 +325,11 @@ class Scanner:
                 if mode != "enroll":
                     self._scores.append([judged[0]["sim"], judged[0]["q"]["size"], judged[0]["name"],
                                          *_nose_ratio(faces[0].kps)])
-                    if len(faces) == 1 and judged[0]["pass_l"] and judged[0]["qok"]:
+                    if len(faces) == 1 and judged[0]["pass_l"] and judged[0]["qok_p"]:
                         pool = self._pool.setdefault(judged[0]["pid"], [])
                         if len(pool) < 12:
                             pool.append({"sim": judged[0]["sim"], "emb": faces[0].embedding,
-                                         "aligned": faces[0].aligned, "q": faces[0].quality})
+                                         "aligned": faces[0].aligned, "q": faces[0].quality, "i": idx})
                     if st.get("ab_enhance") and judged[0]["qok_l"] and len(self._ab) < 20 \
                             and faces[0].kps is not None:
                         self._ab.append({"pid": judged[0]["pid"], "name": judged[0]["name"],
@@ -379,7 +383,7 @@ class Scanner:
                     p = j["person"]
                     pol = p.get("policy") or "phone"
                     # 빠른 통과: 정상 크기 얼굴이 fast_sim 이상이면 폰 확인 후 1장으로 통과
-                    fast = (float(m.get("fast_sim") or 0) > 0 and pid in passing and j["qok"]
+                    fast = (float(m.get("fast_sim") or 0) > 0 and pid in passing and j["qok_p"]
                             and passing[pid]["sim"] >= float(m["fast_sim"]))
                     phone_ready = pol in ("phone", "adaptive") and (
                         streak.get(pid, 0) >= m["consec_phone"] or fast)
@@ -399,6 +403,7 @@ class Scanner:
                             via = "face"
                     if via is None:
                         continue    # 폰이 아직 안 잡힘 / 엄격 기준 미달 → 창 안에서 계속 시도
+                    self._dec_i = idx
                     decision = {"result": "match", "person": p["name"], "person_id": pid,
                                 "policy": pol, "via": via, "sim": j["sim"],
                                 "streak": streak.get(pid, 0) if via == "phone" else streak_s.get(pid, 0),
@@ -532,7 +537,9 @@ class Scanner:
             if not len(M):
                 return
             # 대비 보정 갤러리: 저장된 정렬 얼굴에 같은 보정을 해서 임베딩 (샘플별 캐시)
-            cache = getattr(self, "_gcl", {})
+            if getattr(self, "_gcl_eng", None) is not self.s.engine:   # 모델이 바뀌면 예전 임베딩은 못 씀
+                self._gcl, self._gcl_eng = {}, self.s.engine
+            cache = self._gcl
             rows = [smp["id"] for p in persons for smp in p["samples"]]
             files = [(smp["id"], smp["file"]) for p in persons for smp in p["samples"] if smp["id"] not in cache]
 
@@ -637,6 +644,9 @@ class Scanner:
         ssim = float(per[order[1]]) if len(order) > 1 else -1.0
         p = persons[b]
         pol = p.get("policy") or "phone"
+        # 사람별 최소 크기(아이 등): 폰 경로·빠른 통과·자동 보강에만. 얼굴 단독(엄격)은 전체 기준 그대로
+        pmin = int(p.get("min_face") or 0)
+        qok_p = self._qok(f, {**m, "min_face": pmin}) if pmin else qok
         margin = (bsim - ssim) >= m["min_margin"]
         margin_ok = qok and margin
         pass_l = bool(qok_l and margin and bsim >= m["thr_phone"])    # 가벼운 기준 (폰과 함께)
@@ -645,7 +655,7 @@ class Scanner:
         return {"person": p, "pid": p["id"], "name": p["name"], "sim": round(bsim, 3),
                 "second": round(ssim, 3), "thr": thr, "policy": pol,
                 "pass": pass_s if pol == "strict" else pass_l, "pass_l": pass_l, "pass_s": pass_s,
-                "qok": bool(qok), "qok_l": bool(qok_l), "q": f.quality}
+                "qok": bool(qok), "qok_l": bool(qok_l), "qok_p": bool(qok_p), "q": f.quality}
 
     async def _phone_cached(self, p, cache):
         ok, at = cache.get(p["id"], (False, 0.0))

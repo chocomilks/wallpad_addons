@@ -272,7 +272,8 @@ async def mango_test():
 
 @app.get("/api/ab")
 async def ab_records(n: int = 200):
-    """화질 보정 비교 기록: rows = [원본, 줄무늬 제거, 대비 보정, 둘 다, 얼굴 크기, 원본 1등 이름]"""
+    """화질 보정 비교 기록: rows = [원본, 줄무늬 제거, 대비 보정, 둘 다, 얼굴 크기, 원본 1등 이름]
+    요약은 사람별(통과/그 외)로 나눔 — 아이처럼 사람마다 효과가 다를 수 있어서."""
     from .store import Events
     rec = Events(S.data_dir, fname="ab.jsonl").recent(n)
     cols = ["orig", "di", "cl", "dc"]
@@ -280,7 +281,7 @@ async def ab_records(n: int = 200):
     for r in rec:
         key = "match" if r.get("result") == "match" else "other"
         for row in r.get("rows", []):
-            d = summ.setdefault(key, {c: [] for c in cols})
+            d = summ.setdefault(f"{key}:{row[5]}", {c: [] for c in cols})
             for c, v in zip(cols, row[:4]):
                 d[c].append(v)
     mean = {k: {c: round(sum(v) / len(v), 3) for c, v in d.items() if v} | {"n": len(d["orig"])}

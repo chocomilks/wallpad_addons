@@ -126,6 +126,11 @@ class People(JsonFile):
             for k in ("name", "policy", "phone_entity", "phone_states", "enabled"):
                 if k in patch:
                     p[k] = patch[k]
+            if "min_face" in patch:   # 사람별 최소 얼굴 크기(아이 등). 0 = 전체 설정. 얼굴 단독(엄격) 경로엔 쓰지 않음
+                try:
+                    p["min_face"] = max(0, min(200, int(patch["min_face"] or 0)))
+                except (TypeError, ValueError):
+                    p["min_face"] = 0
             self.save()
             self._cache = None
             return p
