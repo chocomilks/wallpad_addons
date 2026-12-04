@@ -174,25 +174,6 @@ class Engine:
         self.bench["threads"] = os.cpu_count()
         return self.bench
 
-    def refine_kps(self, img: np.ndarray, bbox: np.ndarray, det_size=320):
-        """작은 얼굴의 눈·코·입 위치 다시 찾기: 얼굴 주변만 잘라 크게 키운 뒤 검출 → 원래 좌표로 되돌림.
-        전체 화면(720x480)을 320으로 줄여 찾으면 65px 얼굴이 약 29px이 돼서 점 위치가 거칠어짐."""
-        x1, y1, x2, y2 = [float(v) for v in bbox]
-        side = max(x2 - x1, y2 - y1) * 2.0
-        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
-        h, w = img.shape[:2]
-        ax, ay = int(max(0, cx - side / 2)), int(max(0, cy - side / 2))
-        bx, by = int(min(w, cx + side / 2)), int(min(h, cy + side / 2))
-        crop = img[ay:by, ax:bx]
-        if crop.size == 0:
-            return None
-        with self.lock:
-            self.det.input_size = (int(det_size), int(det_size))
-            faces = self.det.detect(crop, 0.5, 1)
-        if not faces or faces[0].kps is None:
-            return None
-        return faces[0].kps + np.array([ax, ay], np.float32)
-
     def embed_crops(self, crops: list[np.ndarray]) -> np.ndarray:
         with self.lock:
             return self.rec.embed(crops)

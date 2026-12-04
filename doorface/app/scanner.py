@@ -331,8 +331,7 @@ class Scanner:
                         self._ab.append({"pid": judged[0]["pid"], "name": judged[0]["name"],
                                          "sim": judged[0]["sim"], "size": judged[0]["q"]["size"],
                                          "aligned": faces[0].aligned,
-                                         "di": align(deinterlace(img), faces[0].kps),
-                                         "img": img, "bbox": faces[0].bbox})
+                                         "di": align(deinterlace(img), faces[0].kps)})
                 _bump(streak, miss, passing, any(j["qok_l"] for j in judged))
                 _bump(streak_s, miss_s, passing_s, any_qok)
 
@@ -561,15 +560,12 @@ class Scanner:
                 k = pidx.get(it["pid"])
                 if k is None:
                     continue
-                def work(it=it):
-                    kr = self.s.engine.refine_kps(it["img"], it["bbox"])
-                    rf = align(it["img"], kr) if kr is not None else it["aligned"]
-                    return self.s.engine.embed_crops([it["di"], clahe(it["aligned"]), clahe(it["di"]), rf])
-                e = await asyncio.to_thread(work)
+                e = await asyncio.to_thread(lambda it=it: self.s.engine.embed_crops(
+                    [it["di"], clahe(it["aligned"]), clahe(it["di"])]))
                 sel = owner == k
                 out.append([it["sim"], round(float((M[sel] @ e[0]).max()), 3),
                             round(float((Mcl[sel] @ e[1]).max()), 3), round(float((Mcl[sel] @ e[2]).max()), 3),
-                            it["size"], it["name"], round(float((M[sel] @ e[3]).max()), 3)])
+                            it["size"], it["name"]])
             if out:
                 if not hasattr(self, "_abstore"):
                     self._abstore = Events(self.s.data_dir, fname="ab.jsonl")
