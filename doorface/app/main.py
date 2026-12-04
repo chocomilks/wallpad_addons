@@ -270,6 +270,13 @@ async def mango_test():
     return await S.capturer.test()
 
 
+@app.post("/api/door/wallpad_test")
+async def wallpad_door_test():
+    """설정 화면의 '월패드로 문 열기 테스트' — 실제로 문이 열림."""
+    ok, resp = await S.capturer.wallpad_open()
+    return {"ok": ok, "detail": resp}
+
+
 # ---------------- 스캔 ----------------
 @app.post("/api/scan")
 async def scan(body: dict):

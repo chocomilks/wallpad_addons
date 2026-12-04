@@ -152,6 +152,9 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;p
     </div>
     <p class="mut" style="margin:8px 0 0">실제 스캔은 문이 열려 있거나 문이 열리고 닫힌 뒤 이 시간 안이면 건너뜁니다(나가는 사람 오인 방지). 스캔 중 문이 열리면 즉시 중지하고, 판정 순간 문이 열려 있으면 열기 신호를 보내지 않습니다.</p>
     <p class="mut" style="margin:8px 0 0">스크립트에는 <code>person</code>, <code>similarity</code> 변수가 전달됩니다. RS485 열기와 재시도는 스크립트에서 처리하세요.</p>
+    <label class="row" style="margin-top:10px"><input type="checkbox" id="sWpOpen"> 월패드로 바로 열기 (월패드 '문열림' 버튼과 같은 신호, 망고 유선 경로 — 스크립트는 예비로 함께 실행)</label>
+    <div class="row" style="margin-top:6px"><button class="btn" id="sWpTest">월패드로 문 열기 테스트</button><span class="mut" id="sWpOut"></span></div>
+    <p class="mut" style="margin:6px 0 0">코맥스 CDP-1020CB에서 확인: cmxmm <code>reqCheckEvent 33</code>(문열림 버튼)을 보내면 통화 없이 세대현관이 열리고 화면은 켜지지 않습니다. 다른 기종은 테스트로 먼저 확인하세요.</p>
   </div>
   <div class="card">
     <h2>튜닝용 저장</h2>
@@ -286,15 +289,17 @@ function sliders(el,defs,vals,key){el.innerHTML=defs.map(([k,l,a,b,s])=>`<div cl
 async function fillSettings(){await loadStatus();const s=ST.settings;
   $('#sHost').value=s.mango.host;$('#sPort').value=s.mango.port;$('#sUser').value=s.mango.user;$('#sKey').textContent=ST.pubkey;
   sliders($('#sMatch'),MATCH,s.match,'match');sliders($('#sCap'),CAP,s.capture,'capture');
-  $('#sHang').checked=s.capture.hangup!==false;$('#sPersist').checked=s.capture.persistent!==false;$('#sScript').value=s.door.script;$('#sDoor').value=s.door.sensor||'';$('#sCool').value=s.door.cooldown??180;$('#sUnk').value=s.door.on_unknown||'skip';$('#sTune').checked=s.tuning_save;
+  $('#sHang').checked=s.capture.hangup!==false;$('#sPersist').checked=s.capture.persistent!==false;$('#sScript').value=s.door.script;$('#sDoor').value=s.door.sensor||'';$('#sCool').value=s.door.cooldown??180;$('#sUnk').value=s.door.on_unknown||'skip';$('#sWpOpen').checked=!!s.door.wallpad_open;$('#sTune').checked=s.tuning_save;
   const t=await api('tuning');$('#sTuneInfo').textContent=`저장된 스캔 ${t.sessions}건`}
 $('#sSave').onclick=async()=>{const p={mango:{host:$('#sHost').value.trim(),port:+$('#sPort').value||22,user:$('#sUser').value.trim()||'root'},
-  match:{},capture:{},door:{script:$('#sScript').value.trim(),sensor:$('#sDoor').value.trim(),cooldown:+$('#sCool').value||0,on_unknown:$('#sUnk').value},tuning_save:$('#sTune').checked};
+  match:{},capture:{},door:{script:$('#sScript').value.trim(),sensor:$('#sDoor').value.trim(),cooldown:+$('#sCool').value||0,on_unknown:$('#sUnk').value,wallpad_open:$('#sWpOpen').checked},tuning_save:$('#sTune').checked};
   $$('#t-settings input[type=range]').forEach(i=>p[i.dataset.g][i.dataset.k]=+i.value);
   p.capture.hangup=$('#sHang').checked;p.capture.persistent=$('#sPersist').checked;
   await api('settings',{method:'POST',body:p});$('#sSaved').textContent='저장됨';setTimeout(()=>$('#sSaved').textContent='',1500);loadStatus()};
 $('#sTest').onclick=async()=>{await $('#sSave').onclick();const o=$('#sTestOut');o.classList.remove('hide');o.textContent='확인 중...';
   const r=await api('mango/test',{method:'POST'});o.textContent=(r.ok?'✅ 연결 성공\n':'❌ 실패\n')+r.detail};
+$('#sWpTest').onclick=async()=>{if(!confirm('실제로 현관문이 열립니다. 테스트할까요?'))return;$('#sWpOut').textContent='보내는 중...';
+  const r=await api('door/wallpad_test',{method:'POST'});$('#sWpOut').textContent=(r.ok?'✅ 보냄 — 문이 열렸는지 확인하세요 ':'❌ 실패 ')+(r.detail||'')};
 $('#sCopy').onclick=()=>navigator.clipboard.writeText($('#sKey').textContent).then(()=>alert('복사됨'));
 $('#sTuneClr').onclick=async()=>{if(confirm('튜닝용으로 저장된 프레임을 모두 지울까요?')){await api('tuning/clear',{method:'POST'});fillSettings()}};
 
