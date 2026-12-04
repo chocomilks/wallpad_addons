@@ -43,6 +43,7 @@ DEFAULT_SETTINGS = {
              "cooldown": 180,       # 문이 열리고 닫힌 뒤 이 시간(초) 동안은 실제 스캔 건너뜀(나가는 사람)
              "on_unknown": "skip"}, # 센서 상태 모름: skip=건너뜀 / phone_only=얼굴+폰 정책만 허용하고 스캔
     "tuning_save": False,
+    "ab_enhance": False,    # 화질 보정 비교 기록: 판정은 원본, 보정본 점수는 스캔 뒤 따로 계산해 ab.jsonl 에만 남김(사진 없음)
 }
 
 
@@ -234,8 +235,8 @@ class People(JsonFile):
 class Events:
     """기록(사진 없음). 최근 500건 유지."""
 
-    def __init__(self, data_dir, keep=500):
-        self.path, self.keep, self.lock = os.path.join(data_dir, "events.jsonl"), keep, threading.Lock()
+    def __init__(self, data_dir, keep=500, fname="events.jsonl"):
+        self.path, self.keep, self.lock = os.path.join(data_dir, fname), keep, threading.Lock()
 
     def add(self, ev: dict):
         ev = {"ts": time.time(), **ev}

@@ -270,6 +270,24 @@ async def mango_test():
     return await S.capturer.test()
 
 
+@app.get("/api/ab")
+async def ab_records(n: int = 200):
+    """화질 보정 비교 기록: rows = [원본, 줄무늬 제거, 대비 보정, 둘 다, 얼굴 크기, 원본 1등 이름]"""
+    from .store import Events
+    rec = Events(S.data_dir, fname="ab.jsonl").recent(n)
+    cols = ["orig", "di", "cl", "dc"]
+    summ = {}
+    for r in rec:
+        key = "match" if r.get("result") == "match" else "other"
+        for row in r.get("rows", []):
+            d = summ.setdefault(key, {c: [] for c in cols})
+            for c, v in zip(cols, row[:4]):
+                d[c].append(v)
+    mean = {k: {c: round(sum(v) / len(v), 3) for c, v in d.items() if v} | {"n": len(d["orig"])}
+            for k, d in summ.items()}
+    return {"summary": mean, "records": rec}
+
+
 @app.post("/api/door/wallpad_test")
 async def wallpad_door_test():
     """설정 화면의 '월패드로 문 열기 테스트' — 실제로 문이 열림."""
