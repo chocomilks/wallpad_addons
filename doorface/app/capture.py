@@ -43,6 +43,25 @@ def soap_getref_b64() -> str:
     return base64.b64encode(req.encode()).decode()
 
 
+DOOROPEN_EVENT = 33   # 월패드 문열림 버튼 = cmxmm reqCheckEvent(nCheckValue=33). 통화 없이도 세대현관이 열림(화면 안 켜짐)
+
+
+def soap_dooropen_b64() -> str:
+    body = ('<SOAP-ENV:Envelope xmlns:SOAP-ENV="http://schemas.xmlsoap.org/soap/envelope/" '
+            'xmlns:ns1="urn:cmm"><SOAP-ENV:Body><ns1:reqCheckEvent>'
+            f"<nCheckValue>{DOOROPEN_EVENT}</nCheckValue><chDummy></chDummy>"
+            "</ns1:reqCheckEvent></SOAP-ENV:Body></SOAP-ENV:Envelope>")
+    req = ("POST / HTTP/1.1\r\nContent-Type: text/xml\r\n"
+           f"Content-Length: {len(body.encode())}\r\nConnection: close\r\n\r\n{body}")
+    return base64.b64encode(req.encode()).decode()
+
+
+def dooropen_script() -> str:
+    """월패드 cmxmm에 문열림 이벤트를 보내고 응답을 @@OPEN 줄로 돌려줌."""
+    return ("adb shell 'echo %s | busybox base64 -d | busybox nc -w 3 127.0.0.1 %d' </dev/null "
+            "| tr -d '\\r' | tr '\\n' ' ' | sed 's/^/@@OPEN /'; echo\n" % (soap_dooropen_b64(), CMXMM_PORT))
+
+
 def hangup_script(late: bool = False) -> str:
     """#201 모니터링 통화 끊기.
     월패드 '통화' 버튼 신호(ledaction.CONV)는 모니터링 중엔 1번째=응답(양방향 음성), 2번째=끊기.
@@ -542,6 +561,25 @@ class Capturer:
             rest = "\n".join(ln for ln in txt.splitlines() if not ln.startswith("@@B ")).strip()
             if rest:
                 log.info("ssh: %s", rest[-300:])
+
+    async def wallpad_open(self) -> tuple[bool, str]:
+        """월패드로 세대현관 열기 (문열림 버튼과 같은 cmxmm 이벤트). (성공 여부, 내용)"""
+        if self.mock_dir:
+            return True, "mock"
+        t0 = time.time()
+        try:
+            p, warm = await self._take()
+            out, _ = await asyncio.wait_for(p.communicate(dooropen_script().encode()), 10)
+        except Exception as e:  # noqa: BLE001
+            log.warning("월패드 문열기 실패: %s", e)
+            return False, f"error: {e}"
+        line = next((ln for ln in out.decode(errors="replace").splitlines() if ln.startswith("@@OPEN")), "")
+        ok = "200 OK" in line and "Fault" not in line
+        body = line[line.find("<"):] if "<" in line else ""
+        resp = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", body)).strip()[-120:]
+        log.info("월패드 문열기: %s %.2f초 (%s, 응답 %s)", "성공" if ok else "실패", time.time() - t0,
+                 "미리 연결" if warm else "새 연결", resp.strip() or "없음")
+        return ok, resp.strip()
 
     async def hangup(self, late: bool = False) -> str:
         """통화 중이면 끊음. 반환: ended / ended_auto / late / none(통화 없음) / fail / unknown / error"""

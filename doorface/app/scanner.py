@@ -394,14 +394,40 @@ class Scanner:
                             decision["result"] = "door_opened"
                             decision["opened"] = False
                             return decision
+                except Exception as e:  # noqa: BLE001 — 예전처럼 확인이 안 되면 열지 않음
+                    decision["open_error"] = f"문 상태 확인 실패: {e}"
+                    decision["opened"] = False
+                    log.error("문 열기 보류(문 상태 확인 실패): %s", e)
+                    return decision
+
+                async def via_script():
                     # HA는 없는 엔티티 호출도 오류 없이 넘기므로 먼저 존재 확인
                     if not await ha.state(ent):
                         raise RuntimeError(f"{ent} 엔티티가 HA에 없음")
                     await ha.run_script(ent, {"person": decision["person"], "similarity": decision["sim"]})
-                    opened = True
-                except Exception as e:  # noqa: BLE001
-                    decision["open_error"] = str(e)
-                    log.error("문 열기 실패: %s", e)
+                    return True
+
+                async def via_wallpad():
+                    ok, resp = await self.s.capturer.wallpad_open()
+                    if not ok:
+                        raise RuntimeError(f"월패드 응답 이상: {resp or '없음'}")
+                    return True
+
+                # 월패드(유선)로 바로 열고, 스크립트(EW11 등)도 예비로 함께 — 열기 명령이 겹쳐도 무해
+                jobs = {"script": via_script()}
+                if st["door"].get("wallpad_open"):
+                    jobs = {"wallpad": via_wallpad(), **jobs}
+                res = await asyncio.gather(*jobs.values(), return_exceptions=True)
+                errs = []
+                for name, r in zip(jobs, res):
+                    if r is True:
+                        opened = True
+                        decision.setdefault("opened_via", []).append(name)
+                    else:
+                        errs.append(f"{name}: {r}")
+                        log.error("문 열기 실패(%s): %s", name, r)
+                if errs:
+                    decision["open_error"] = "; ".join(errs)
             decision["opened"] = opened
             return decision
         if decision:
