@@ -56,10 +56,20 @@ def soap_dooropen_b64() -> str:
     return base64.b64encode(req.encode()).decode()
 
 
-def dooropen_script() -> str:
-    """월패드 cmxmm에 문열림 이벤트를 보내고 응답을 @@OPEN 줄로 돌려줌."""
-    return ("adb shell 'echo %s | busybox base64 -d | busybox nc -w 3 127.0.0.1 %d' </dev/null "
-            "| tr -d '\\r' | tr '\\n' ' ' | sed 's/^/@@OPEN /'; echo\n" % (soap_dooropen_b64(), CMXMM_PORT))
+def dooropen_script(times=(0.0,)) -> str:
+    """월패드 cmxmm에 문열림 이벤트를 times(초, 첫 전송 기준) 시각마다 보내고 응답을 @@OPEN 줄로 돌려줌.
+    한 번의 adb shell 안에서 busybox usleep으로 간격을 맞춤 → 0/0.3/0.8초처럼 촘촘하게 보낼 수 있음.
+    응답마다 @@S 로 구분."""
+    ts = sorted(max(0.0, float(t)) for t in times) or [0.0]
+    parts, prev = [], ts[0]
+    for i, t in enumerate(ts):
+        if i:
+            parts.append("busybox usleep %d" % int((t - prev) * 1e6))
+        parts.append("s")
+        prev = t
+    return ("adb shell 'R=%s; s(){ echo $R | busybox base64 -d | busybox nc -w 3 127.0.0.1 %d; echo @@S; }; %s' </dev/null "
+            "| tr -d '\\r' | tr '\\n' ' ' | sed 's/^/@@OPEN /'; echo\n"
+            % (soap_dooropen_b64(), CMXMM_PORT, "; ".join(parts)))
 
 
 def hangup_script(late: bool = False) -> str:
@@ -562,25 +572,27 @@ class Capturer:
             if rest:
                 log.info("ssh: %s", rest[-300:])
 
-    async def wallpad_open(self) -> tuple[bool, str]:
-        """월패드로 세대현관 열기 (문열림 버튼과 같은 cmxmm 이벤트). (성공 여부, 내용)"""
+    async def wallpad_open(self, times=(0.0,)) -> tuple[bool, str]:
+        """월패드로 세대현관 열기 (문열림 버튼과 같은 cmxmm 이벤트). times: 보낼 시각들(초). (하나라도 성공했는지, 내용)"""
         if self.mock_dir:
             return True, "mock"
         t0 = time.time()
         try:
             p, warm = await self._take()
-            out, _ = await asyncio.wait_for(p.communicate(dooropen_script().encode()), 10)
+            out, _ = await asyncio.wait_for(p.communicate(dooropen_script(times).encode()), 10 + max(times or [0]))
         except Exception as e:  # noqa: BLE001
             log.warning("월패드 문열기 실패: %s", e)
             return False, f"error: {e}"
         line = next((ln for ln in out.decode(errors="replace").splitlines() if ln.startswith("@@OPEN")), "")
         # gSOAP 응답: 상태줄(200) 또는 응답 요소가 있고 Fault가 없으면 성공. 빈 응답(연결 실패)은 실패
-        ok = (" 200 " in line or "reqCheckEventResponse" in line) and "Fault" not in line
-        body = line[line.find("<"):] if "<" in line else ""
-        resp = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", body)).strip()[-120:]
-        log.info("월패드 문열기: %s %.2f초 (%s, 응답 %s)", "성공" if ok else "실패", time.time() - t0,
-                 "미리 연결" if warm else "새 연결", resp.strip() or "없음")
-        return ok, resp.strip()
+        chunks = [c for c in line[len("@@OPEN"):].split("@@S")][:len(times or [0])]
+        good = sum(1 for c in chunks if (" 200 " in c or "reqCheckEventResponse" in c) and "Fault" not in c)
+        body = chunks[0][chunks[0].find("<"):] if chunks and "<" in chunks[0] else ""
+        resp = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", body)).strip()[-80:]
+        n = len(times or [0])
+        log.info("월패드 문열기: %s %.2f초 (%s, %d/%d번 응답 정상, 응답 %s)", "성공" if good else "실패", time.time() - t0,
+                 "미리 연결" if warm else "새 연결", good, n, resp or "없음")
+        return good > 0, (f"{good}/{n} " if n > 1 else "") + resp
 
     async def hangup(self, late: bool = False) -> str:
         """통화 중이면 끊음. 반환: ended / ended_auto / late / none(통화 없음) / fail / unknown / error"""

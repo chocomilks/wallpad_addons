@@ -59,6 +59,21 @@ def _annotate(img, faces, judged):
     return out
 
 
+def _times(v) -> list:
+    """"0,0.3,0.8" 또는 [0, 0.3] → 초 목록"""
+    if isinstance(v, (list, tuple)):
+        items = v
+    else:
+        items = str(v or "").replace(" ", "").split(",")
+    out = []
+    for x in items:
+        try:
+            out.append(max(0.0, min(30.0, float(x))))
+        except (TypeError, ValueError):
+            pass
+    return sorted(out)
+
+
 def _nose_ratio(kps) -> list:
     """입체 확인용: 코 위치를 (왼눈, 오른눈, 입 중앙) 삼각형 기준 좌표 (가로 a, 세로 b)로.
     이 좌표는 평면을 어떻게 기울이고 돌리고 키워도(아핀 변환) 변하지 않음 → 사진·화면은 거의 고정,
@@ -456,18 +471,19 @@ class Scanner:
                     await ha.run_script(ent, {"person": decision["person"], "similarity": decision["sim"]})
                     return True
 
-                async def via_wallpad():
-                    ok, resp = await self.s.capturer.wallpad_open()
+                async def via_wallpad(times=(0.0,)):
+                    ok, resp = await self.s.capturer.wallpad_open(times)
                     if not ok:
                         raise RuntimeError(f"월패드 응답 이상: {resp or '없음'}")
                     return True
 
                 wp = bool(st["door"].get("wallpad_open"))
+                t_open = time.time()
                 if wp:
-                    # 월패드(유선)로 먼저 열고, 스크립트(EW11 등)와 재전송은 뒤에서 — 두 경로가 같은 순간
-                    # 무선 모듈로 나가면 신호가 겹쳐 둘 다 씹힐 수 있어서 스크립트는 조금 늦게 보냄
+                    # 월패드(유선)로 먼저 몇 번 연달아(기본 0/0.3/0.8초) 열고, 스크립트(EW11 등)와 재전송은 뒤에서.
+                    # 두 경로가 같은 순간 무선 모듈로 나가면 겹쳐 씹힐 수 있어서 스크립트는 따로 늦게 보냄
                     try:
-                        await via_wallpad()
+                        await via_wallpad(_times(st["door"].get("open_burst", "0,0.3,0.8")) or (0.0,))
                         opened = True
                         decision["opened_via"] = ["wallpad"]
                     except Exception as e:  # noqa: BLE001
@@ -482,7 +498,7 @@ class Scanner:
                         decision["open_error"] = "; ".join(x for x in (decision.get("open_error"), f"script: {e}") if x)
                         log.error("문 열기 실패(script): %s", e)
                 elif wp:
-                    asyncio.create_task(self._open_follow(st, sensor, via_script, via_wallpad))
+                    asyncio.create_task(self._open_follow(st, sensor, via_script, via_wallpad, t_open))
             decision["opened"] = opened
             return decision
         if decision:
@@ -499,44 +515,44 @@ class Scanner:
         except Exception:  # noqa: BLE001
             return False
 
-    async def _open_follow(self, st, sensor, via_script, via_wallpad):
-        """월패드로 연 뒤: 조금 늦게 스크립트(예비 경로), 그리고 문 열림센서가 열릴 때까지 월패드로 다시 보냄.
-        도어락이 무선 신호를 놓치는 경우 대비. 열기 명령은 겹쳐도 무해하고, 제한 시간이 지나면 멈춤."""
+    async def _open_follow(self, st, sensor, via_script, via_wallpad, t0):
+        """월패드로 연 뒤 문 열림센서가 열릴 때까지: script_at초에 예비 스크립트(EW11), retry_at초들에 월패드로 다시,
+        give_up초까지 안 열리면 경고. 도어락은 이미 열려 있으면 열기 신호를 무시함(소리 없음)."""
         d = st["door"]
-        t0 = time.time()
-        delay = float(d.get("script_delay", 1.0))
-        every = max(1.0, float(d.get("retry_every", 3.0)))
-        limit = float(d.get("retry_sec", 10.0)) if sensor else 0.0
-        try:
-            await asyncio.sleep(delay)
-            if sensor and await self._door_on(sensor):
-                log.info("문 열림 확인 (%.1f초) — 예비 스크립트 생략", time.time() - t0)
-                return
-            try:
-                await via_script()
-            except Exception as e:  # noqa: BLE001
-                log.error("문 열기 실패(script, 예비): %s", e)
-            if limit <= 0:
-                return
-            n = 0
+        script_at = float(d.get("script_at", 2.0))
+        retry = _times(d.get("retry_at", "4,6,8"))
+        give_up = float(d.get("give_up", 10.0))
+
+        async def wait_until(t) -> bool:   # t초(시작 기준)까지 0.5초마다 문 확인, 열리면 True
             while True:
-                nxt = t0 + every * (n + 1)
-                # 다음 재전송까지 0.5초 간격으로 문 상태 확인
-                while time.time() < nxt:
-                    if await self._door_on(sensor):
-                        log.info("문 열림 확인 (%.1f초%s)", time.time() - t0, f", 다시 보낸 횟수 {n}" if n else "")
-                        return
-                    await asyncio.sleep(0.5)
-                if time.time() - t0 > limit:
-                    log.warning("문 열림이 %d초 안에 확인되지 않음 (다시 보낸 횟수 %d) — 사람이 문을 열지 않았거나 도어락이 신호를 못 받음",
-                                int(limit), n)
+                if sensor and await self._door_on(sensor):
+                    return True
+                left = t0 + t - time.time()
+                if left <= 0:
+                    return False
+                await asyncio.sleep(min(0.5, left))
+
+        sent = []
+        try:
+            steps = sorted([(script_at, "script")] + [(t, "wallpad") for t in retry])
+            for t, kind in steps:
+                if await wait_until(t):
+                    log.info("문 열림 확인 (%.1f초%s)", time.time() - t0, f", 추가로 보낸 것: {', '.join(sent)}" if sent else "")
                     return
-                n += 1
                 try:
-                    await via_wallpad()
-                    log.info("문이 아직 닫혀 있어 월패드로 다시 보냄 (%d번째, %.1f초)", n, time.time() - t0)
+                    await (via_script() if kind == "script" else via_wallpad())
+                    sent.append(f"{'EW11' if kind == 'script' else '월패드'} {t:g}초")
+                    log.info("문이 아직 닫혀 있어 %s로 다시 보냄 (%.1f초)", "예비 스크립트" if kind == "script" else "월패드",
+                             time.time() - t0)
                 except Exception as e:  # noqa: BLE001
-                    log.error("다시 보내기 실패(wallpad): %s", e)
+                    log.error("다시 보내기 실패(%s): %s", kind, e)
+            if not sensor:
+                return
+            if await wait_until(give_up):
+                log.info("문 열림 확인 (%.1f초, 추가로 보낸 것: %s)", time.time() - t0, ", ".join(sent) or "없음")
+                return
+            log.warning("문 열림이 %g초 안에 확인되지 않음 (추가로 보낸 것: %s) — 사람이 문을 열지 않았거나 도어락이 신호를 못 받음",
+                        give_up, ", ".join(sent) or "없음")
         except Exception as e:  # noqa: BLE001
             log.warning("문 열기 후속 처리 오류: %s", e)
 
