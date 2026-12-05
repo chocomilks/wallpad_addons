@@ -1,0 +1,113 @@
+{
+  "_comment": "현관 대시보드(entrance-dashboard) 층수 화면(views[path=floor]) 가운데 카드의 ev-floor-card 적용 전 원본 (2026-12-05). 되돌리려면 views[1].cards[0].cards[1] 을 이 card 로 교체.",
+  "card": {
+    "custom_fields": {
+      "floor": "[[[ const f = entity.state; if (f === 'unavailable' || f === 'unknown') return '-'; const t = states['timer.elevator_tracking'].state; const mo = states['timer.elevator_monitor']; const m = mo ? mo.state : 'idle'; const ds = states['sensor.wallpad_elevator_elevator_direction']; const d = ds ? ds.state : ''; const live = (t === 'active' || m === 'active'); const arrow = (live && d === 'up') ? '▲' : (live && d === 'down') ? '▼' : ''; const unit = `<span style=\"font-size:0.4em;margin-left:0.05em\">층</span>`; return arrow ? `<span style=\"font-size:0.5em;vertical-align:0.35em;margin-right:0.1em\">${arrow}</span>${f}${unit}` : `${f}${unit}`; ]]]",
+      "label": "[[[ return '엘리베이터 현재 위치'; ]]]",
+      "sub": "[[[ const t = states['timer.elevator_tracking'].state; const mo = states['timer.elevator_monitor']; const m = mo ? mo.state : 'idle'; const p = states['input_select.elevator_phase'].state; const c = states['input_select.elevator_call_status'].state; const ds = states['sensor.wallpad_elevator_elevator_direction']; const d = ds ? ds.state : ''; const recent = (Date.now() - new Date(states['input_select.elevator_phase'].last_changed).getTime()) < 60000; if (c === 'failed') return '호출 실패'; if (t === 'active') { if (p === 'wait') return '호출 접수 중…'; if (p === 'near') return '거의 도착!'; if (p === 'arrived') return '도착했어요'; if (d === 'up') return '올라가는 중'; if (d === 'down') return '내려가는 중'; return '이동 중'; } if (m === 'active') { if (d === 'up') return '올라가는 중'; if (d === 'down') return '내려가는 중'; return '현황 보는 중'; } return (p === 'arrived' && recent) ? '도착했어요' : '대기 중'; ]]]"
+    },
+    "entity": "sensor.wallpad_elevator_elevator_floor",
+    "hold_action": {
+      "action": "none"
+    },
+    "show_icon": false,
+    "show_name": false,
+    "show_state": false,
+    "styles": {
+      "card": [
+        {
+          "height": "100%"
+        },
+        {
+          "min-height": "calc(100vh - 300px)"
+        },
+        {
+          "border-radius": "0px"
+        },
+        {
+          "border": "none"
+        },
+        {
+          "background-color": "#000000"
+        },
+        {
+          "padding": "16px"
+        }
+      ],
+      "custom_fields": {
+        "floor": [
+          {
+            "font-size": "42vmin"
+          },
+          {
+            "font-weight": 800
+          },
+          {
+            "line-height": 1
+          },
+          {
+            "align-self": "center"
+          },
+          {
+            "justify-self": "center"
+          },
+          {
+            "color": "[[[ const t = states['timer.elevator_tracking'].state; const mo = states['timer.elevator_monitor']; const m = mo ? mo.state : 'idle'; const p = states['input_select.elevator_phase'].state; const d = (states['sensor.wallpad_elevator_elevator_direction']||{}).state || ''; const recent = (Date.now() - new Date(states['input_select.elevator_phase'].last_changed).getTime()) < 60000; if (states['input_select.elevator_call_status'].state === 'failed') return 'tomato'; if (p === 'arrived' && (t === 'active' || recent)) return 'lightgreen'; if (t === 'active' && p === 'near') return 'orange'; if (t === 'active') return 'lightblue'; if (m === 'active' && (d === 'up' || d === 'down')) return 'lightblue'; return 'var(--primary-text-color)'; ]]]"
+          }
+        ],
+        "label": [
+          {
+            "font-size": "6vmin"
+          },
+          {
+            "opacity": 0.7
+          },
+          {
+            "align-self": "start"
+          },
+          {
+            "justify-self": "center"
+          }
+        ],
+        "sub": [
+          {
+            "font-size": "8vmin"
+          },
+          {
+            "font-weight": 600
+          },
+          {
+            "align-self": "end"
+          },
+          {
+            "justify-self": "center"
+          }
+        ]
+      },
+      "grid": [
+        {
+          "grid-template-areas": "\"label\" \"floor\" \"sub\""
+        },
+        {
+          "grid-template-rows": "auto 1fr auto"
+        },
+        {
+          "grid-template-columns": "1fr"
+        }
+      ]
+    },
+    "tap_action": {
+      "action": "none"
+    },
+    "triggers_update": [
+      "input_select.elevator_phase",
+      "timer.elevator_tracking",
+      "input_select.elevator_call_status",
+      "sensor.wallpad_elevator_elevator_direction",
+      "sensor.wallpad_elevator_elevator_floor",
+      "timer.elevator_monitor"
+    ],
+    "type": "custom:button-card",
+    "update_timer": 5
+  }
+}
