@@ -1,0 +1,37 @@
+diff --git a/components/bt/host/bluedroid/bta/dm/bta_dm_act.c b/components/bt/host/bluedroid/bta/dm/bta_dm_act.c
+index b3b08463..cca6262e 100644
+--- a/components/bt/host/bluedroid/bta/dm/bta_dm_act.c
++++ b/components/bt/host/bluedroid/bta/dm/bta_dm_act.c
+@@ -4961,8 +4961,13 @@ static UINT8 bta_dm_ble_smp_cback (tBTM_LE_EVT event, BD_ADDR bda, tBTM_LE_EVT_D
+         }
+         if (p_data->complt.reason != 0) {
+             sec_event.auth_cmpl.fail_reason = BTA_DM_AUTH_CONVERT_SMP_CODE(((UINT8)p_data->complt.reason));
+-            /* delete this device entry from Sec Dev DB */
+-            bta_dm_remove_sec_dev_entry (bda);
++            /* hallway-sensor patch: keep the bond when the link was lost during re-encryption
++               (connection timeout / no response / encryption failure). Stock code deleted it. */
++            if (p_data->complt.reason != SMP_CONN_TOUT && p_data->complt.reason != SMP_RSP_TIMEOUT &&
++                p_data->complt.reason != SMP_ENC_FAIL) {
++                /* delete this device entry from Sec Dev DB */
++                bta_dm_remove_sec_dev_entry (bda);
++            }
+         } else {
+             sec_event.auth_cmpl.success = TRUE;
+             if (!p_data->complt.smp_over_br) {
+diff --git a/components/bt/host/bluedroid/btc/core/btc_dm.c b/components/bt/host/bluedroid/btc/core/btc_dm.c
+index 52dbd77c..d7efce5e 100644
+--- a/components/bt/host/bluedroid/btc/core/btc_dm.c
++++ b/components/bt/host/bluedroid/btc/core/btc_dm.c
+@@ -287,6 +287,12 @@ static void btc_dm_ble_auth_cmpl_evt (tBTA_DM_AUTH_CMPL *p_auth_cmpl)
+         case BTA_DM_AUTH_SMP_PAIR_NOT_SUPPORT:
+             status = BT_STATUS_AUTH_REJECTED;
+             break;
++        /* hallway-sensor patch: link lost during re-encryption -> keep the stored bond */
++        case BTA_DM_AUTH_CONVERT_SMP_CODE(SMP_CONN_TOUT):
++        case BTA_DM_AUTH_CONVERT_SMP_CODE(SMP_RSP_TIMEOUT):
++        case BTA_DM_AUTH_CONVERT_SMP_CODE(SMP_ENC_FAIL):
++            status = BT_STATUS_FAIL;
++            break;
+         default:
+             btc_dm_remove_ble_bonding_keys();
+             status =  BT_STATUS_FAIL;

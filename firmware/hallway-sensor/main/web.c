@@ -20,11 +20,12 @@ extern const char index_html_end[] asm("_binary_index_html_end");
 static void restart_later(void *arg)
 {
     vTaskDelay(pdMS_TO_TICKS(800));
-    esp_restart();
+    dev_restart(2);
 }
 
 static bool authorized(httpd_req_t *r)
 {
+    net_note_web();
     if (!g_cfg.admin_pass[0]) {
         return true;
     }
@@ -87,6 +88,14 @@ static esp_err_t h_status(httpd_req_t *r)
     for (int i = 0; i < n; i++) {
         cJSON_AddItemToArray(arr, cJSON_CreateString(bonds[i]));
     }
+    {
+        static char lg[20 * 72 + 8];
+        ble_log_dump(lg, sizeof(lg));
+        cJSON *la = cJSON_Parse(lg);
+        if (la) {
+            cJSON_AddItemToObject(b, "log", la);
+        }
+    }
     cJSON *c = cJSON_AddObjectToObject(j, "cfg");
     cJSON_AddStringToObject(c, "ssid", g_cfg.ssid);
     cJSON_AddStringToObject(c, "mqtt_uri", g_cfg.mqtt_uri);
@@ -101,6 +110,7 @@ static esp_err_t h_status(httpd_req_t *r)
     cJSON_AddNumberToObject(c, "led_ma", g_cfg.led_ma);
     cJSON_AddBoolToObject(c, "pir_hi", g_cfg.pir_active_high);
     cJSON_AddNumberToObject(c, "auth_to", g_cfg.auth_timeout_s);
+    cJSON_AddNumberToObject(c, "ble_tx", g_cfg.ble_tx);
     cJSON_AddBoolToObject(c, "has_admin", g_cfg.admin_pass[0] != 0);
     char *s = cJSON_PrintUnformatted(j);
     httpd_resp_set_type(r, "application/json");
@@ -168,6 +178,12 @@ static esp_err_t h_config(httpd_req_t *r)
     if (form_get(body, "pir_gpio", v, sizeof(v))) g_cfg.pir_gpio = atoi(v);
     if (form_get(body, "pir_hi", v, sizeof(v))) g_cfg.pir_active_high = v[0] == '1';
     if (form_get(body, "auth_to", v, sizeof(v)) && atoi(v) >= 3) g_cfg.auth_timeout_s = atoi(v);
+    int tx_before = g_cfg.ble_tx;
+    if (form_get(body, "ble_tx", v, sizeof(v)) && v[0]) {
+        int d = atoi(v);
+        d = d < -24 ? -24 : d > 18 ? 18 : d;
+        g_cfg.ble_tx = ((d + 24) / 3) * 3 - 24;
+    }
     if (form_get(body, "led_gpio", v, sizeof(v))) g_cfg.led_gpio = atoi(v);
     if (form_get(body, "led_n", v, sizeof(v)) && atoi(v) >= 1 && atoi(v) <= 64) g_cfg.led_count = atoi(v);
     if (form_get(body, "led_zz", v, sizeof(v))) g_cfg.led_serpentine = v[0] == '1';
@@ -191,6 +207,9 @@ static esp_err_t h_config(httpd_req_t *r)
     if (!g_cfg.admin_pass[0]) {
         cfg_load();   // 메모리에 반영한 값 되돌림
         return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "설정 페이지 비밀번호를 정해 주세요");
+    }
+    if (g_cfg.ble_tx != tx_before) {
+        tx_guard_arm(tx_before);   // 재시작 후 와이파이가 안 붙으면 이전 송신 세기로 되돌림
     }
     esp_err_t e = cfg_save();
     httpd_resp_sendstr(r, e == ESP_OK ? "저장됨 — 재시작합니다" : "저장 실패");

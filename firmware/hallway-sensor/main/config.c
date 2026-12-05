@@ -40,6 +40,7 @@ void cfg_load(void)
         g_cfg.pir_gpio = nvs_get_i32(h, "pir_gpio", &v) == ESP_OK ? v : 4;
         g_cfg.pir_active_high = nvs_get_i32(h, "pir_hi", &v) == ESP_OK ? v != 0 : true;
         g_cfg.auth_timeout_s = nvs_get_i32(h, "auth_to", &v) == ESP_OK ? v : 8;
+        g_cfg.ble_tx = nvs_get_i32(h, "ble_tx", &v) == ESP_OK ? v : 9;
         g_cfg.led_gpio = nvs_get_i32(h, "led_gpio", &v) == ESP_OK ? v : -1;
         g_cfg.led_count = nvs_get_i32(h, "led_n", &v) == ESP_OK ? v : 64;
         g_cfg.led_serpentine = nvs_get_i32(h, "led_zz", &v) == ESP_OK ? v != 0 : false;
@@ -52,6 +53,7 @@ void cfg_load(void)
         g_cfg.pir_gpio = 4;
         g_cfg.pir_active_high = true;
         g_cfg.auth_timeout_s = 8;
+        g_cfg.ble_tx = 9;
         g_cfg.led_gpio = -1;
         g_cfg.led_count = 64;
         g_cfg.led_bri = 40;
@@ -77,6 +79,7 @@ esp_err_t cfg_save(void)
     nvs_set_i32(h, "pir_gpio", g_cfg.pir_gpio);
     nvs_set_i32(h, "pir_hi", g_cfg.pir_active_high ? 1 : 0);
     nvs_set_i32(h, "auth_to", g_cfg.auth_timeout_s);
+    nvs_set_i32(h, "ble_tx", g_cfg.ble_tx);
     nvs_set_i32(h, "led_gpio", g_cfg.led_gpio);
     nvs_set_i32(h, "led_n", g_cfg.led_count);
     nvs_set_i32(h, "led_zz", g_cfg.led_serpentine ? 1 : 0);
@@ -96,4 +99,21 @@ void addr_to_str(const uint8_t *a, char *out)
 int64_t uptime_s(void)
 {
     return esp_timer_get_time() / 1000000;
+}
+
+void utf8_trim(char *s)   // 끝에 남은 미완성 UTF-8 글자(바이트 조각) 제거
+{
+    int n = strlen(s);
+    int i = n - 1;
+    while (i >= 0 && ((unsigned char)s[i] & 0xC0) == 0x80) {   // 이어지는 바이트
+        i--;
+    }
+    if (i < 0) {
+        return;
+    }
+    unsigned char lead = (unsigned char)s[i];
+    int need = lead < 0x80 ? 1 : (lead >> 5) == 6 ? 2 : (lead >> 4) == 14 ? 3 : (lead >> 3) == 30 ? 4 : 1;
+    if (n - i < need) {
+        s[i] = 0;
+    }
 }

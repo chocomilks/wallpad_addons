@@ -5,16 +5,73 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include <stdio.h>
+#include <string.h>
 #include "app.h"
 
 static const char *TAG = "pir";
 static QueueHandle_t s_q;
 static volatile bool s_state;
+static volatile uint32_t s_edges;   // 인터럽트 횟수 (30ms보다 짧은 잡음까지 셈)
 
 static void IRAM_ATTR isr(void *arg)
 {
     uint32_t v = 1;
+    s_edges++;
     xQueueSendFromISR(s_q, &v, NULL);
+}
+
+// ---- PIR 기록 (오작동 원인 진단): 감지마다 길이, 그 순간 블루투스·와이파이 상태, 감지 사이 잡음 ----
+#define PLOG_N 20
+typedef struct {
+    int64_t t;
+    char s[96];
+} plog_t;
+static plog_t s_plog[PLOG_N];
+static int s_plog_cnt, s_plog_head;
+static SemaphoreHandle_t s_plog_mtx;
+
+static void plog_add(const char *s)
+{
+    if (xSemaphoreTake(s_plog_mtx, pdMS_TO_TICKS(100)) != pdTRUE) {
+        return;
+    }
+    plog_t *e = &s_plog[s_plog_head];
+    e->t = uptime_s();
+    strlcpy(e->s, s, sizeof(e->s));
+    s_plog_head = (s_plog_head + 1) % PLOG_N;
+    if (s_plog_cnt < PLOG_N) {
+        s_plog_cnt++;
+    }
+    xSemaphoreGive(s_plog_mtx);
+}
+
+void pir_log_publish(void)
+{
+    static char js[PLOG_N * 112 + 8];
+    if (!s_plog_mtx || xSemaphoreTake(s_plog_mtx, pdMS_TO_TICKS(200)) != pdTRUE) {
+        return;
+    }
+    int o = snprintf(js, sizeof(js), "[");
+    for (int i = 0; i < s_plog_cnt && o < (int)sizeof(js) - 120; i++) {
+        plog_t *e = &s_plog[(s_plog_head - 1 - i + PLOG_N) % PLOG_N];
+        o += snprintf(js + o, sizeof(js) - o, "%s\"%llds %s\"", i ? "," : "", e->t, e->s);
+    }
+    snprintf(js + o, sizeof(js) - o, "]");
+    mqtt_pub_pirlog(js);   // 보내는 동안에도 잠금 유지 (공용 버퍼)
+    xSemaphoreGive(s_plog_mtx);
+}
+
+static int ago_s(int64_t us)   // 몇 초 전 (없으면 -1, 999 넘으면 999)
+{
+    if (!us) {
+        return -1;
+    }
+    int64_t d = (esp_timer_get_time() - us) / 1000000;
+    return d > 999 ? 999 : (int)d;
 }
 
 static bool read_active(void)
@@ -28,6 +85,9 @@ static void pir_task(void *arg)
     uint32_t v;
     s_state = read_active();
     mqtt_pub_motion(s_state);
+    int64_t on_at = 0;
+    uint32_t edges_mark = s_edges;   // 직전 감지가 끝난 뒤의 인터럽트 수 기준
+    char ctx[48] = "";
     while (1) {
         // 인터럽트를 기다리되, 놓친 변화도 잡도록 1초마다 한 번씩 확인
         xQueueReceive(s_q, &v, pdMS_TO_TICKS(1000));
@@ -38,6 +98,25 @@ static void pir_task(void *arg)
             s_state = now;
             ESP_LOGI(TAG, "동작 %s", now ? "감지" : "없음");
             mqtt_pub_motion(now);
+            if (now) {
+                // 감지 순간의 무선 상태: 블루투스 연결/마지막 이벤트, 와이파이 신호/마지막 이벤트
+                on_at = esp_timer_get_time();
+                bool bc = ble_connected(NULL, NULL);
+                snprintf(ctx, sizeof(ctx), "BLE%s %d초전 와이%d %d초전", bc ? "연결" : "대기",
+                         ago_s(ble_last_event_us()), net_sta_rssi(), ago_s(net_last_event_us()));
+            } else if (on_at) {
+                int ms = (int)((esp_timer_get_time() - on_at) / 1000);
+                // 잡음 = 감지 사이에 들어온 인터럽트 중 실제 감지로 이어지지 않은 것 (감지 1번 = 2번: 켜짐·꺼짐)
+                uint32_t e = s_edges;
+                int noise = (int)(e - edges_mark) - 2;
+                edges_mark = e;
+                char line[96];
+                snprintf(line, sizeof(line), "%d.%d초 %s 잡음%d", ms / 1000, (ms % 1000) / 100, ctx, noise < 0 ? 0 : noise);
+                utf8_trim(line);
+                plog_add(line);
+                pir_log_publish();
+                on_at = 0;
+            }
         }
     }
 }
@@ -57,9 +136,10 @@ void pir_start(void)
     };
     gpio_config(&io);
     s_q = xQueueCreate(4, sizeof(uint32_t));
+    s_plog_mtx = xSemaphoreCreateMutex();
     gpio_install_isr_service(0);
     gpio_isr_handler_add(g_cfg.pir_gpio, isr, NULL);
-    xTaskCreate(pir_task, "pir", 3072, NULL, 5, NULL);
+    xTaskCreate(pir_task, "pir", 4096, NULL, 5, NULL);
     ESP_LOGI(TAG, "PIR GPIO %d (%s)", g_cfg.pir_gpio, g_cfg.pir_active_high ? "HIGH=감지" : "LOW=감지");
 }
 
