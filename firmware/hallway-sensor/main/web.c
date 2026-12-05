@@ -26,6 +26,7 @@ static void restart_later(void *arg)
 
 static bool authorized(httpd_req_t *r)
 {
+    net_note_web();
     if (!g_cfg.admin_pass[0]) {
         return true;
     }
@@ -178,6 +179,7 @@ static esp_err_t h_config(httpd_req_t *r)
     if (form_get(body, "pir_gpio", v, sizeof(v))) g_cfg.pir_gpio = atoi(v);
     if (form_get(body, "pir_hi", v, sizeof(v))) g_cfg.pir_active_high = v[0] == '1';
     if (form_get(body, "auth_to", v, sizeof(v)) && atoi(v) >= 3) g_cfg.auth_timeout_s = atoi(v);
+    int tx_before = g_cfg.ble_tx;
     if (form_get(body, "ble_tx", v, sizeof(v)) && v[0]) {
         int d = atoi(v);
         d = d < -24 ? -24 : d > 18 ? 18 : d;
@@ -206,6 +208,9 @@ static esp_err_t h_config(httpd_req_t *r)
     if (!g_cfg.admin_pass[0]) {
         cfg_load();   // 메모리에 반영한 값 되돌림
         return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "설정 페이지 비밀번호를 정해 주세요");
+    }
+    if (g_cfg.ble_tx != tx_before) {
+        tx_guard_arm(tx_before);   // 재시작 후 와이파이가 안 붙으면 이전 송신 세기로 되돌림
     }
     esp_err_t e = cfg_save();
     httpd_resp_sendstr(r, e == ESP_OK ? "저장됨 — 재시작합니다" : "저장 실패");

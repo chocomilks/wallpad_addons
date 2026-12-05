@@ -228,11 +228,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         } else if (strcmp(cmd, "forget") == 0) {
             ble_forget_all();
         } else if (strcmp(cmd, "ble_tx") == 0) {
-            int d = atoi(val);
-            d = d < -24 ? -24 : d > 18 ? 18 : d;
-            g_cfg.ble_tx = ((d + 24) / 3) * 3 - 24;
-            ble_apply_tx();
-            cfg_save();
+            ble_set_tx_live(atoi(val));
             mqtt_pub_ble_tx();
         } else if (strcmp(cmd, "restart") == 0) {
             dev_mark_restart(2);

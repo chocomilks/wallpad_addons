@@ -68,16 +68,35 @@ typedef struct {
     int64_t t;          // 가동 시간(초)
     char s[60];
 } blog_t;
-static blog_t s_blog[BLOG_N];
-static int s_blog_cnt, s_blog_head;
+// 재시작해도 지워지지 않는 메모리에 둠 → 끊김→재시작 전후를 이어서 볼 수 있음 (전원을 뽑으면 지워짐)
+RTC_NOINIT_ATTR static blog_t s_blog[BLOG_N];
+RTC_NOINIT_ATTR static int s_blog_cnt, s_blog_head;
+RTC_NOINIT_ATTR static uint32_t s_blog_magic;
+#define BLOG_MAGIC 0x484C4F47u
 static SemaphoreHandle_t s_blog_mtx;
+
+static void blog_init(void)
+{
+    if (s_blog_mtx) {
+        return;
+    }
+    s_blog_mtx = xSemaphoreCreateMutex();
+    if (esp_reset_reason() == ESP_RST_POWERON || s_blog_magic != BLOG_MAGIC ||
+        s_blog_cnt < 0 || s_blog_cnt > BLOG_N || s_blog_head < 0 || s_blog_head >= BLOG_N) {
+        memset(s_blog, 0, sizeof(s_blog));
+        s_blog_cnt = s_blog_head = 0;
+        s_blog_magic = BLOG_MAGIC;
+    } else {
+        for (int i = 0; i < BLOG_N; i++) {
+            s_blog[i].s[sizeof(s_blog[i].s) - 1] = 0;
+        }
+    }
+}
 static int s_last_bonds = -1;
 
 static void blog_v(const char *fmt, va_list ap)
 {
-    if (!s_blog_mtx) {
-        s_blog_mtx = xSemaphoreCreateMutex();   // 와이파이 쪽이 블루투스보다 먼저 기록할 수 있어서
-    }
+    blog_init();   // 와이파이 쪽이 블루투스보다 먼저 기록할 수 있어서
     char b[60];
     vsnprintf(b, sizeof(b), fmt, ap);
     ESP_LOGI(TAG, "[기록] %s", b);
@@ -113,17 +132,6 @@ void dev_log(const char *fmt, ...)
 
 void dev_log_publish(void) { note(N_LOG, false, NULL); }
 
-// 재시작 직전 이유를 남겨 두는 곳 (전원이 끊기지 않는 재시작이면 유지됨)
-RTC_NOINIT_ATTR static uint32_t s_rst_magic;
-RTC_NOINIT_ATTR static uint32_t s_rst_why;
-#define RST_MAGIC 0x48534C31u
-
-void dev_mark_restart(uint32_t why)
-{
-    s_rst_magic = RST_MAGIC;
-    s_rst_why = why;
-}
-
 static void log_boot(void)
 {
     const char *r;
@@ -137,11 +145,9 @@ static void log_boot(void)
     case ESP_RST_BROWNOUT: r = "전압 부족"; break;
     default: r = "기타"; break;
     }
-    const char *why = "";
-    if (s_rst_magic == RST_MAGIC) {
-        why = s_rst_why == 1 ? " — 와이파이 3분 끊김 자동 재시작" : s_rst_why == 2 ? " — 설정 저장/버튼" : "";
-    }
-    s_rst_magic = 0;
+    uint32_t w = dev_take_restart_why();
+    const char *why = w == 1 ? " — 와이파이 끊김 자동 재시작" : w == 2 ? " — 설정 저장/버튼"
+                    : w == 3 ? " — 와이파이 깊은 재시작" : "";
     blog("부팅 v%s (이유: %s%s)", FW_VERSION, r, why);
 }
 
@@ -159,7 +165,29 @@ void ble_apply_tx(void)
     for (int i = 0; i < 3; i++) {   // 이미 연결된 상대에도
         esp_ble_tx_power_set((esp_ble_power_type_t)(ESP_BLE_PWR_TYPE_CONN_HDL0 + i), l);
     }
-    blog("송신 세기 %+d dBm", (int)l * 3 - 24);
+    // 블루투스와 와이파이가 무선부를 같이 써서, 연결 중에 바꾸면 와이파이 송신 세기까지 내려간 적이 있음(0.1.5, -12)
+    // → 와이파이 송신 세기를 기준값으로 다시 맞추고 전후 값을 남김
+    int wb, wa;
+    net_wifi_tx_reassert(&wb, &wa);
+    if (wb) {
+        blog("송신 세기 %+d dBm (와이파이 %d→%d dBm)", (int)l * 3 - 24, wb / 4, wa / 4);
+    } else {
+        blog("송신 세기 %+d dBm", (int)l * 3 - 24);
+    }
+}
+
+void ble_set_tx_live(int d)
+{
+    d = d < -24 ? -24 : d > 18 ? 18 : d;
+    d = ((d + 24) / 3) * 3 - 24;
+    if (d == g_cfg.ble_tx) {
+        return;
+    }
+    int prev = g_cfg.ble_tx;
+    tx_guard_arm(prev);   // 먼저 남겨 둠: 바로 끊겨도 45초 뒤 prev로 되돌림
+    g_cfg.ble_tx = d;
+    ble_apply_tx();
+    cfg_save();
 }
 
 int ble_log_dump(char *out, int len)   // JSON 배열 (최신이 앞) — "가동 12345초 내용"
@@ -492,9 +520,7 @@ static void rssi_task(void *arg)
 
 void ble_start(void)
 {
-    if (!s_blog_mtx) {
-        s_blog_mtx = xSemaphoreCreateMutex();
-    }
+    blog_init();
     s_noteq = xQueueCreate(12, sizeof(note_t));
     xTaskCreate(note_task, "ble_note", 6144, NULL, 4, NULL);
     log_boot();
