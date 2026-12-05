@@ -25,7 +25,7 @@
  *   label: 엘리베이터 현재 위치
  *   min_height: calc(100vh - 300px)
  */
-const EV_FLOOR_CARD_VERSION = "1.1.0";
+const EV_FLOOR_CARD_VERSION = "1.1.1";
 const ROLL_MS = 600;
 const CHEVRON_PERIOD_MS = 1100;
 const ARRIVED_RECENT_MS = 60000;
@@ -136,12 +136,14 @@ class EvFloorCard extends HTMLElement {
         .label { font-size: 6vmin; opacity: 0.7; }
         .mid { flex: 1; display: flex; align-items: center; justify-content: center; font-size: 42vmin; line-height: 1; }
         .sub { font-size: 8vmin; font-weight: 600; }
-        .wrap { display: flex; align-items: center; justify-content: center; gap: 0.08em; }
+        /* 숫자만 흐름에 두고 셰브론은 숫자 오른쪽에 겹쳐 띄움 → 셰브론 유무와 상관없이 숫자는 정가운데 */
+        .wrap { position: relative; display: flex; align-items: center; justify-content: center; }
         .num { position: relative; overflow: hidden; height: 1.08em; text-align: center; }
         .num .sizer { visibility: hidden; display: block; white-space: nowrap; line-height: 1.08em; padding: 0 0.04em; }
         .num .t { position: absolute; left: 0; right: 0; top: 0; white-space: nowrap; line-height: 1.08em;
                   will-change: transform, opacity; }
-        svg { width: 0.24em; height: 0.66em; overflow: visible; flex: none; }
+        svg { position: absolute; left: 100%; top: 50%; margin-left: 0.1em; transform: translateY(-50%);
+              width: 0.24em; height: 0.66em; overflow: visible; }
         polyline { fill: none; stroke: lightblue; stroke-width: 9; stroke-linecap: round; stroke-linejoin: round; }
       </style>
       <div class="card">
