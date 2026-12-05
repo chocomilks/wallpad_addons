@@ -58,7 +58,8 @@ $('#fw').textContent='v'+s.fw+' · '+s.id;
 $('#st').innerHTML=row('IP',s.ip)+row('와이파이',s.wifi_rssi?s.wifi_rssi+' dBm':'<span class=no>끊김</span>')+(s.ap?row('설정용 AP','<span class=no>켜짐</span>'):'')
 +row('MQTT',s.mqtt?'<span class=ok>연결</span>':'<span class=no>끊김</span>'+(s.mqtt_err?' <small>'+s.mqtt_err+'</small>':''))+row('동작 감지',s.motion?'<span class=ok>감지</span>':'없음')+row('표시등',s.led?'켜짐 ('+s.led_ma_now+' mA)':'꺼짐')+row('가동',Math.floor(s.uptime/60)+'분');
 const b=s.ble;$('#bl').innerHTML=row('연결',b.connected?`<span class=ok>${b.address}</span> (${b.rssi} dBm)`:'없음')
-+row('페어링 모드',b.pairing?'<span class=ok>켜짐</span>':'꺼짐')+row('등록된 폰',b.bonds.length?b.bonds.join('<br>'):'없음');
++row('페어링 모드',b.pairing?'<span class=ok>켜짐</span>':'꺼짐')+row('등록된 폰',b.bonds.length?b.bonds.join('<br>'):'없음')
++row('최근 기록',(b.log||[]).slice(0,8).map(x=>`<small>${x.replace(/</g,'&lt;')}</small>`).join('<br>')||'없음');
 const f=$('#f');if(!f.dataset.l){for(const k of['name','ssid','mqtt_uri','mqtt_user','pir_gpio','auth_to','led_gpio','led_n','led_rot','led_bri','led_ma'])f[k].value=s.cfg[k];f.led_zz.value=s.cfg.led_zz?'1':'0';f.pir_hi.value=s.cfg.pir_hi?'1':'0';f.dataset.l=1}}
 async function ledTest(){const r=await fetch('api/led_test',{method:'POST'});$('#lt').textContent=r.ok?'테스트 중…':await r.text()}
 async function act(a){await fetch('api/'+a,{method:'POST'});setTimeout(load,500)}

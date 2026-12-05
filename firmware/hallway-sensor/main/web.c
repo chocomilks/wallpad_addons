@@ -87,6 +87,14 @@ static esp_err_t h_status(httpd_req_t *r)
     for (int i = 0; i < n; i++) {
         cJSON_AddItemToArray(arr, cJSON_CreateString(bonds[i]));
     }
+    {
+        static char lg[20 * 72 + 8];
+        ble_log_dump(lg, sizeof(lg));
+        cJSON *la = cJSON_Parse(lg);
+        if (la) {
+            cJSON_AddItemToObject(b, "log", la);
+        }
+    }
     cJSON *c = cJSON_AddObjectToObject(j, "cfg");
     cJSON_AddStringToObject(c, "ssid", g_cfg.ssid);
     cJSON_AddStringToObject(c, "mqtt_uri", g_cfg.mqtt_uri);

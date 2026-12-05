@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include "esp_err.h"
 
-#define FW_VERSION "0.1.3"
+#define FW_VERSION "0.1.4"
 
 // ---------- 설정 (NVS) ----------
 typedef struct {
@@ -52,6 +52,7 @@ void mqtt_pub_ble(bool connected, const char *addr, int rssi);
 void mqtt_pub_ble_rssi(int rssi);
 void mqtt_pub_pairing(bool on);
 void mqtt_pub_bonds(void);   // 본딩 목록 바뀌면 HA 엔티티 다시 등록
+void mqtt_pub_blelog(const char *json);   // 블루투스 기록 (최신이 앞인 JSON 배열)
 
 // ---------- BLE 마우스 ----------
 void ble_start(void);
@@ -60,6 +61,7 @@ bool ble_pairing(void);
 void ble_forget_all(void);
 bool ble_connected(char *addr_out, int *rssi_out);  // addr_out: "aa:bb:..." (18바이트)
 int  ble_bond_list(char addrs[][18], int max);
+int  ble_log_dump(char *out, int len);   // 블루투스 기록 JSON 배열
 
 // ---------- PIR ----------
 void pir_start(void);

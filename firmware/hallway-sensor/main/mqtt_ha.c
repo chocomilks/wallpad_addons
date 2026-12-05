@@ -125,6 +125,26 @@ static void publish_discovery(void)
     snprintf(b, sizeof(b), "\"name\":\"가동 시간\",\"device_class\":\"duration\",\"unit_of_measurement\":\"s\","
              "\"state_topic\":\"%s/uptime\",\"entity_category\":\"diagnostic\"", s_base);
     disc("sensor", "uptime", b);
+    snprintf(b, sizeof(b), "\"name\":\"BLE 기록\",\"state_topic\":\"%s/ble/log\",\"value_template\":\"{{ value_json.last }}\","
+             "\"json_attributes_topic\":\"%s/ble/log\",\"icon\":\"mdi:text-box-search\",\"entity_category\":\"diagnostic\"",
+             s_base, s_base);
+    disc("sensor", "ble_log", b);
+}
+
+void mqtt_pub_blelog(const char *json)   // {"last": 최신 한 줄, "log": [...]} — HA 기록에 시각과 함께 남음
+{
+    if (!s_up) {
+        return;
+    }
+    static char m[20 * 72 + 160];
+    const char *q1 = strchr(json, '"');
+    const char *q2 = q1 ? strchr(q1 + 1, '"') : NULL;
+    int ll = (q1 && q2) ? (int)(q2 - q1 - 1) : 0;
+    if (ll > 120) {
+        ll = 120;
+    }
+    snprintf(m, sizeof(m), "{\"last\":\"%.*s\",\"log\":%s}", ll, q1 ? q1 + 1 : "", json);
+    pub("ble/log", m, true);
 }
 
 static void publish_states(void)
