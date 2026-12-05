@@ -38,7 +38,10 @@ DEFAULT_SETTINGS = {
         "enrich_dup": 0.90,     # 기존 사진과 이보다 비슷하면 중복이라 건너뜀        # 검출 입력 크기(작을수록 빠름, 문 앞 얼굴엔 320 충분)
     },
     "door": {"auto_open": False, "script": "script.doorface_open",
-             "wallpad_open": False,  # 판정 즉시 월패드(cmxmm reqCheckEvent 33 = 문열림 버튼)로도 열기. 스크립트는 예비로 함께 실행
+             "wallpad_open": False,
+             # 월패드로 열 때: open_burst초들에 연달아 → 안 열리면 script_at초에 예비 스크립트(EW11) → retry_at초들에 월패드로 다시
+             # → give_up초까지 문 열림센서가 안 열리면 경고. 문이 열리면 즉시 멈춤
+             "open_burst": "0,0.3,0.8", "script_at": 2.0, "retry_at": "4,6,8", "give_up": 10.0,  # 판정 즉시 월패드(cmxmm reqCheckEvent 33 = 문열림 버튼)로도 열기. 스크립트는 예비로 함께 실행
              "sensor": "",          # 현관문 열림센서(binary_sensor). 비우면 문 검사 안 함
              "cooldown": 180,       # 문이 열리고 닫힌 뒤 이 시간(초) 동안은 실제 스캔 건너뜀(나가는 사람)
              "on_unknown": "skip"}, # 센서 상태 모름: skip=건너뜀 / phone_only=얼굴+폰 정책만 허용하고 스캔
