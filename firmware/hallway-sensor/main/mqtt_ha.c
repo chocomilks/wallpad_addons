@@ -1,3 +1,4 @@
+#include <stdlib.h>
 // MQTT + Home Assistant 자동 등록(Discovery)
 // 토픽: hallway/<id>/...   등록: homeassistant/<domain>/hallway_<id>/<obj>/config
 #include <string.h>
@@ -125,6 +126,37 @@ static void publish_discovery(void)
     snprintf(b, sizeof(b), "\"name\":\"가동 시간\",\"device_class\":\"duration\",\"unit_of_measurement\":\"s\","
              "\"state_topic\":\"%s/uptime\",\"entity_category\":\"diagnostic\"", s_base);
     disc("sensor", "uptime", b);
+    snprintf(b, sizeof(b), "\"name\":\"BLE 기록\",\"state_topic\":\"%s/ble/log\",\"value_template\":\"{{ value_json.last }}\","
+             "\"json_attributes_topic\":\"%s/ble/log\",\"icon\":\"mdi:text-box-search\",\"entity_category\":\"diagnostic\"",
+             s_base, s_base);
+    disc("sensor", "ble_log", b);
+    snprintf(b, sizeof(b), "\"name\":\"BLE 송신 세기\",\"state_topic\":\"%s/ble/tx\",\"command_topic\":\"%s/cmd/ble_tx\","
+             "\"min\":-24,\"max\":18,\"step\":3,\"unit_of_measurement\":\"dBm\",\"mode\":\"slider\","
+             "\"icon\":\"mdi:signal-distance-variant\",\"entity_category\":\"config\"", s_base, s_base);
+    disc("number", "ble_tx", b);
+}
+
+void mqtt_pub_ble_tx(void)
+{
+    char v[8];
+    snprintf(v, sizeof(v), "%d", g_cfg.ble_tx);
+    pub("ble/tx", v, true);
+}
+
+void mqtt_pub_blelog(const char *json)   // {"last": 최신 한 줄, "log": [...]} — HA 기록에 시각과 함께 남음
+{
+    if (!s_up) {
+        return;
+    }
+    static char m[20 * 72 + 160];
+    const char *q1 = strchr(json, '"');
+    const char *q2 = q1 ? strchr(q1 + 1, '"') : NULL;
+    int ll = (q1 && q2) ? (int)(q2 - q1 - 1) : 0;
+    if (ll > 120) {
+        ll = 120;
+    }
+    snprintf(m, sizeof(m), "{\"last\":\"%.*s\",\"log\":%s}", ll, q1 ? q1 + 1 : "", json);
+    pub("ble/log", m, true);
 }
 
 static void publish_states(void)
@@ -136,6 +168,8 @@ static void publish_states(void)
     mqtt_pub_ble(c, a, r);
     mqtt_pub_pairing(ble_pairing());
     mqtt_pub_bonds();
+    mqtt_pub_ble_tx();
+    dev_log_publish();   // 끊겨 있던 동안의 기록(와이파이 끊김 등)도 보냄
 }
 
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -193,7 +227,11 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
             ble_set_pairing(strcmp(val, "ON") == 0);
         } else if (strcmp(cmd, "forget") == 0) {
             ble_forget_all();
+        } else if (strcmp(cmd, "ble_tx") == 0) {
+            ble_set_tx_live(atoi(val));
+            mqtt_pub_ble_tx();
         } else if (strcmp(cmd, "restart") == 0) {
+            dev_mark_restart(2);
             pub("status", "offline", true);
             vTaskDelay(pdMS_TO_TICKS(300));
             esp_restart();
