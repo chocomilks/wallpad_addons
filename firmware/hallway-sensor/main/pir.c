@@ -28,7 +28,7 @@ static void IRAM_ATTR isr(void *arg)
 #define PLOG_N 20
 typedef struct {
     int64_t t;
-    char s[72];
+    char s[96];
 } plog_t;
 static plog_t s_plog[PLOG_N];
 static int s_plog_cnt, s_plog_head;
@@ -51,12 +51,12 @@ static void plog_add(const char *s)
 
 void pir_log_publish(void)
 {
-    static char js[PLOG_N * 84 + 8];
+    static char js[PLOG_N * 112 + 8];
     if (!s_plog_mtx || xSemaphoreTake(s_plog_mtx, pdMS_TO_TICKS(200)) != pdTRUE) {
         return;
     }
     int o = snprintf(js, sizeof(js), "[");
-    for (int i = 0; i < s_plog_cnt && o < (int)sizeof(js) - 90; i++) {
+    for (int i = 0; i < s_plog_cnt && o < (int)sizeof(js) - 120; i++) {
         plog_t *e = &s_plog[(s_plog_head - 1 - i + PLOG_N) % PLOG_N];
         o += snprintf(js + o, sizeof(js) - o, "%s\"%llds %s\"", i ? "," : "", e->t, e->s);
     }
@@ -110,8 +110,9 @@ static void pir_task(void *arg)
                 uint32_t e = s_edges;
                 int noise = (int)(e - edges_mark) - 2;
                 edges_mark = e;
-                char line[72];
+                char line[96];
                 snprintf(line, sizeof(line), "%d.%d초 %s 잡음%d", ms / 1000, (ms % 1000) / 100, ctx, noise < 0 ? 0 : noise);
+                utf8_trim(line);
                 plog_add(line);
                 pir_log_publish();
                 on_at = 0;

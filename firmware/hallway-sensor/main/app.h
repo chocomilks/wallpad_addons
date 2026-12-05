@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include "esp_err.h"
 
-#define FW_VERSION "0.1.7"
+#define FW_VERSION "0.1.8"
 
 // ---------- 설정 (NVS) ----------
 typedef struct {
@@ -73,6 +73,7 @@ int  ble_log_dump(char *out, int len);   // 블루투스 기록 JSON 배열
 void dev_log(const char *fmt, ...);      // 기록 한 줄 추가 (블루투스·와이파이·부팅) → HA 'BLE 기록'
 void dev_log_publish(void);              // 기록 전체를 HA로 다시 보냄 (MQTT 다시 연결됐을 때)
 void ble_apply_tx(void);                 // g_cfg.ble_tx 적용
+void dev_restart(uint32_t why);          // 공유기에 나감을 알린 뒤 재시작
 void dev_mark_restart(uint32_t why);     // 재시작 직전 이유 남김 (1 와이파이 자동, 2 설정/버튼, 3 와이파이 깊은 재시작)
 void ble_set_tx_live(int dbm);
 int64_t ble_last_event_us(void);         // 마지막 블루투스 연결 관련 이벤트 시각 (PIR 진단용)           // 송신 세기 바로 적용 + 저장 + 확인 대기
@@ -95,3 +96,4 @@ bool led_test(void);
 // ---------- 공통 ----------
 void addr_to_str(const uint8_t *a, char *out);   // 18바이트
 int64_t uptime_s(void);
+void utf8_trim(char *s);   // 끝에 잘린 UTF-8 글자 조각 제거

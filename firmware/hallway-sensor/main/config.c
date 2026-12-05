@@ -100,3 +100,20 @@ int64_t uptime_s(void)
 {
     return esp_timer_get_time() / 1000000;
 }
+
+void utf8_trim(char *s)   // 끝에 남은 미완성 UTF-8 글자(바이트 조각) 제거
+{
+    int n = strlen(s);
+    int i = n - 1;
+    while (i >= 0 && ((unsigned char)s[i] & 0xC0) == 0x80) {   // 이어지는 바이트
+        i--;
+    }
+    if (i < 0) {
+        return;
+    }
+    unsigned char lead = (unsigned char)s[i];
+    int need = lead < 0x80 ? 1 : (lead >> 5) == 6 ? 2 : (lead >> 4) == 14 ? 3 : (lead >> 3) == 30 ? 4 : 1;
+    if (n - i < need) {
+        s[i] = 0;
+    }
+}

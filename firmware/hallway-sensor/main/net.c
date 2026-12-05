@@ -86,6 +86,18 @@ static void rt_set(const char *k, int32_t v)
 
 void dev_mark_restart(uint32_t why) { rt_set("why", (int32_t)why); }
 
+// 일부러 재시작할 때(설정 저장·업데이트·버튼): 공유기에 먼저 '나감'을 알리고 재시작.
+// 그냥 재시작하면 공유기는 이전 접속이 살아 있는 줄 알고 새 접속을 몇 분씩 거절함(12/6 업데이트 직후 이유205 반복)
+void dev_restart(uint32_t why)
+{
+    dev_mark_restart(why);
+    if (s_connected) {
+        esp_wifi_disconnect();
+        vTaskDelay(pdMS_TO_TICKS(300));
+    }
+    esp_restart();
+}
+
 uint32_t dev_take_restart_why(void)
 {
     int32_t w = rt_get("why", 0);
@@ -109,6 +121,10 @@ static void deep_restart(void)
 }
 
 // ---- 와이파이 끊김 기록·단계적 복구 ----
+// 접속 실패가 이어지면 공유기가 같은 MAC을 한동안 막는 것으로 보임 — 쉬지 않고 다시 시도하면 막힘이 계속 연장됨.
+// 전원을 뽑으면 바로 붙던 것도 그 사이 쉬는 시간 때문. → 실패가 쌓이면 시도 간격을 벌리고, 무선을 30초 꺼 둠
+static int s_fail_streak;                // 연속 접속 실패 수 (붙으면 0)
+static volatile int64_t s_retry_at;      // 이 시각에 다시 시도 (0 = 바로 시도 중)
 static volatile int64_t s_disc_since;   // 끊긴 시각(us), 0 = 연결 중
 static volatile int64_t s_conn_since;
 static int s_disc_n, s_disc_reason, s_last_rssi = 0;
@@ -189,21 +205,28 @@ static void watch_task(void *arg)   // 5초마다
         }
         int64_t now = esp_timer_get_time();
         int d = (int)((now - s_disc_since) / 1000000);
-        // 1단계 (1분): 와이파이만 껐다 켜기
+        if (s_retry_at && now >= s_retry_at) {
+            s_retry_at = 0;
+            esp_wifi_connect();
+        }
+        // 1단계 (1분): 무선을 30초 꺼 두었다가 다시 켜기 (전원을 뽑았다 꽂는 것과 같은 쉬는 시간)
         if (d >= 60 && !kicked) {
             kicked = true;
-            dev_log("와이파이 다시 시작 (끊긴지 %ds, 이유%d)", d, s_disc_reason);
+            dev_log("와이파이 30초 쉼 (끊긴지 %ds, 실패%d, 이유%d)", d, s_fail_streak, s_disc_reason);
+            s_retry_at = 0;
             esp_wifi_stop();
-            vTaskDelay(pdMS_TO_TICKS(300));
+            vTaskDelay(pdMS_TO_TICKS(30000));
+            s_fail_streak = 0;
             esp_wifi_start();
             esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+            continue;
         }
         // 오래 끊겨 있으면 설정용 AP (잠깐 끊긴 정도로는 안 띄움)
         if (d >= 600 && !s_ap_on) {
             start_ap();
         }
         // 2단계 (3분, 연속 실패가 쌓이면 10분): 재시작
-        int limit = s_wf_fail < 2 ? 180 : 600;
+        int limit = s_wf_fail < 2 ? 240 : 600;
         if (d < limit) {
             continue;
         }
@@ -237,7 +260,11 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     s_wifi_evt_us = esp_timer_get_time();
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         if (g_cfg.ssid[0]) {
-            esp_wifi_connect();
+            if (s_boot_conn && s_wf_fail > 0 && esp_timer_get_time() < 5LL * 1000000) {
+                s_retry_at = esp_timer_get_time() + 30LL * 1000000;   // 이전 부팅에서 못 붙었으면 30초 쉬고 시작
+            } else {
+                esp_wifi_connect();
+            }
         }
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         wifi_event_sta_disconnected_t *d = (wifi_event_sta_disconnected_t *)data;
@@ -251,7 +278,13 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         s_connected = false;
         strlcpy(s_ip, "-", sizeof(s_ip));
         if (g_cfg.ssid[0]) {
-            esp_wifi_connect();   // 이벤트 루프를 막지 않도록 지연 없이 재시도 (드라이버가 스캔 간격을 둠)
+            s_fail_streak++;
+            if (s_fail_streak < 5) {
+                esp_wifi_connect();   // 처음 몇 번은 바로 다시 시도
+            } else {
+                // 5번째부터 10초, 10번째부터 30초 간격 (감시 작업이 시도)
+                s_retry_at = esp_timer_get_time() + (s_fail_streak < 10 ? 10LL : 30LL) * 1000000;
+            }
             // 끊긴 상태가 30초 넘게 이어지면 설정용 AP를 같이 띄움
             if (!esp_timer_is_active(s_ap_timer)) {
                 esp_timer_start_once(s_ap_timer, 30 * 1000000LL);
@@ -275,7 +308,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
                 dev_log("와이파이 연결 ch%d 신호%d (부팅 후 %ds)", ch, rssi,
                         (int)((esp_timer_get_time() - s_disc_since) / 1000000));
             } else if (s_disc_since) {
-                dev_log("와이파이 연결 ch%d 신호%d (끊긴지 %ds, 재시도%d, 이유%d)", ch, rssi,
+                dev_log("와이파이 연결 ch%d 신호%d (%ds, 시도%d, 이유%d)", ch, rssi,
                         (int)((esp_timer_get_time() - s_disc_since) / 1000000), s_disc_n, s_disc_reason);
             } else {
                 dev_log("와이파이 연결 ch%d 신호%d", ch, rssi);
@@ -284,6 +317,8 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
             s_conn_since = esp_timer_get_time();
             s_boot_conn = false;
             s_ever_conn = true;
+            s_fail_streak = 0;
+            s_retry_at = 0;
             if (s_wf_fail) {
                 s_wf_fail = 0;
                 rt_set("wf_fail", 0);

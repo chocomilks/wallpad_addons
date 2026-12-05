@@ -20,8 +20,7 @@ extern const char index_html_end[] asm("_binary_index_html_end");
 static void restart_later(void *arg)
 {
     vTaskDelay(pdMS_TO_TICKS(800));
-    dev_mark_restart(2);
-    esp_restart();
+    dev_restart(2);
 }
 
 static bool authorized(httpd_req_t *r)

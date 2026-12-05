@@ -66,13 +66,13 @@ static void note(note_kind_t kind, bool on, const char *addr)
 #define BLOG_N 20
 typedef struct {
     int64_t t;          // 가동 시간(초)
-    char s[60];
+    char s[96];
 } blog_t;
 // 재시작해도 지워지지 않는 메모리에 둠 → 끊김→재시작 전후를 이어서 볼 수 있음 (전원을 뽑으면 지워짐)
 RTC_NOINIT_ATTR static blog_t s_blog[BLOG_N];
 RTC_NOINIT_ATTR static int s_blog_cnt, s_blog_head;
 RTC_NOINIT_ATTR static uint32_t s_blog_magic;
-#define BLOG_MAGIC 0x484C4F47u
+#define BLOG_MAGIC 0x484C4F48u   // 기록 형식 바뀌면 값도 바꿈
 static SemaphoreHandle_t s_blog_mtx;
 
 static void blog_init(void)
@@ -97,8 +97,9 @@ static int s_last_bonds = -1;
 static void blog_v(const char *fmt, va_list ap)
 {
     blog_init();   // 와이파이 쪽이 블루투스보다 먼저 기록할 수 있어서
-    char b[60];
+    char b[96];
     vsnprintf(b, sizeof(b), fmt, ap);
+    utf8_trim(b);   // 한글 중간에서 잘리면 HA가 메시지 전체를 버림 (0.1.6까지 'BLE 기록'이 안 바뀌던 원인)
     ESP_LOGI(TAG, "[기록] %s", b);
     if (!s_blog_mtx || xSemaphoreTake(s_blog_mtx, pdMS_TO_TICKS(50)) != pdTRUE) {
         return;
@@ -194,7 +195,7 @@ int ble_log_dump(char *out, int len)   // JSON 배열 (최신이 앞) — "가�
 {
     int o = snprintf(out, len, "[");
     if (s_blog_mtx && xSemaphoreTake(s_blog_mtx, pdMS_TO_TICKS(200)) == pdTRUE) {
-        for (int i = 0; i < s_blog_cnt && o < len - 80; i++) {
+        for (int i = 0; i < s_blog_cnt && o < len - 120; i++) {
             blog_t *e = &s_blog[(s_blog_head - 1 - i + BLOG_N) % BLOG_N];
             o += snprintf(out + o, len - o, "%s\"%llds %s\"", i ? "," : "", e->t, e->s);
         }
@@ -228,7 +229,7 @@ static void note_task(void *arg)
         }
         switch (n.kind) {
         case N_LOG: {
-            static char js[BLOG_N * 72 + 8];
+            static char js[BLOG_N * 112 + 8];
             ble_log_dump(js, sizeof(js));
             mqtt_pub_blelog(js);
             break;

@@ -152,12 +152,12 @@ void mqtt_pub_blelog(const char *json)   // {"last": 최신 한 줄, "log": [...
     if (!s_up) {
         return;
     }
-    static char m[20 * 72 + 160];
+    static char m[20 * 112 + 320];
     const char *q1 = strchr(json, '"');
     const char *q2 = q1 ? strchr(q1 + 1, '"') : NULL;
     int ll = (q1 && q2) ? (int)(q2 - q1 - 1) : 0;
-    if (ll > 120) {
-        ll = 120;
+    if (ll > 160) {
+        ll = 160;
     }
     snprintf(m, sizeof(m), "{\"last\":\"%.*s\",\"log\":%s}", ll, q1 ? q1 + 1 : "", json);
     pub("ble/log", m, true);
@@ -168,12 +168,12 @@ void mqtt_pub_pirlog(const char *json)   // {"last": 최신 한 줄, "log": [...
     if (!s_up) {
         return;
     }
-    static char m[20 * 80 + 160];
+    static char m[20 * 112 + 320];
     const char *q1 = strchr(json, '"');
     const char *q2 = q1 ? strchr(q1 + 1, '"') : NULL;
     int ll = (q1 && q2) ? (int)(q2 - q1 - 1) : 0;
-    if (ll > 120) {
-        ll = 120;
+    if (ll > 160) {
+        ll = 160;
     }
     snprintf(m, sizeof(m), "{\"last\":\"%.*s\",\"log\":%s}", ll, q1 ? q1 + 1 : "", json);
     pub("pir/log", m, true);
@@ -252,10 +252,9 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
             ble_set_tx_live(atoi(val));
             mqtt_pub_ble_tx();
         } else if (strcmp(cmd, "restart") == 0) {
-            dev_mark_restart(2);
             pub("status", "offline", true);
             vTaskDelay(pdMS_TO_TICKS(300));
-            esp_restart();
+            dev_restart(2);
         }
         break;
     }
