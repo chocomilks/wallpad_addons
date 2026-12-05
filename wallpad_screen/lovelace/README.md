@@ -30,3 +30,9 @@ cards:
 
 엔티티는 `entity`, `direction_entity`, `tracking_timer`, `monitor_timer`, `phase_entity`,
 `call_status_entity` 로 바꿀 수 있습니다(기본값은 ev-bridge·현관 대시보드 이름).
+
+## 현재 사용처
+
+현관 대시보드(`entrance-dashboard`) 층수 화면(`floor` 뷰) 가운데 카드 (2026-12-05 적용).
+적용 전 원래 button-card 설정은 [`backup/floor-center-card-before-ev-floor-card.json`](backup/floor-center-card-before-ev-floor-card.json) —
+되돌리려면 `views[1].cards[0].cards[1]` 을 그 `card` 로 바꾸면 됩니다.
