@@ -154,6 +154,11 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;p
     <p class="mut" style="margin:8px 0 0">실제 스캔은 문이 열려 있거나 문이 열리고 닫힌 뒤 이 시간 안이면 건너뜁니다(나가는 사람 오인 방지). 스캔 중 문이 열리면 즉시 중지하고, 판정 순간 문이 열려 있으면 열기 신호를 보내지 않습니다.</p>
     <p class="mut" style="margin:8px 0 0">스크립트에는 <code>person</code>, <code>similarity</code> 변수가 전달됩니다. RS485 열기와 재시도는 스크립트에서 처리하세요.</p>
     <label class="row" style="margin-top:10px"><input type="checkbox" id="sWpOpen"> 월패드로 바로 열기 (월패드 '문열림' 버튼과 같은 신호, 망고 유선 경로 — 스크립트는 예비로 함께 실행)</label>
+    <div class="row" style="margin-top:6px;gap:12px;flex-wrap:wrap">
+      <label class="f" title="월패드로 연 뒤 이만큼 기다렸다가 예비 스크립트(EW11) 실행 — 두 신호가 겹쳐 씹히지 않게">예비 스크립트 늦추기(초)<input id="sScrDelay" type="number" min="0" max="5" step="0.5" style="width:70px"></label>
+      <label class="f" title="문 열림센서가 열릴 때까지 이 간격으로 월패드 신호를 다시 보냄">다시 보내기 간격(초)<input id="sRetryEvery" type="number" min="1" max="10" step="0.5" style="width:70px"></label>
+      <label class="f" title="이 시간이 지나면 다시 보내기를 멈춤. 0이면 다시 보내지 않음 (문 열림센서 필요)">다시 보내기 최대(초)<input id="sRetrySec" type="number" min="0" max="30" step="1" style="width:70px"></label>
+    </div>
     <div class="row" style="margin-top:6px"><button class="btn" id="sWpTest">월패드로 문 열기 테스트</button><span class="mut" id="sWpOut"></span></div>
     <p class="mut" style="margin:6px 0 0">코맥스 CDP-1020CB에서 확인: cmxmm <code>reqCheckEvent 33</code>(문열림 버튼)을 보내면 통화 없이 세대현관이 열리고 화면은 켜지지 않습니다. 다른 기종은 테스트로 먼저 확인하세요.</p>
   </div>
@@ -294,10 +299,10 @@ function sliders(el,defs,vals,key){el.innerHTML=defs.map(([k,l,a,b,s])=>`<div cl
 async function fillSettings(){await loadStatus();const s=ST.settings;
   $('#sHost').value=s.mango.host;$('#sPort').value=s.mango.port;$('#sUser').value=s.mango.user;$('#sKey').textContent=ST.pubkey;
   sliders($('#sMatch'),MATCH,s.match,'match');sliders($('#sCap'),CAP,s.capture,'capture');
-  $('#sHang').checked=s.capture.hangup!==false;$('#sPersist').checked=s.capture.persistent!==false;$('#sScript').value=s.door.script;$('#sDoor').value=s.door.sensor||'';$('#sCool').value=s.door.cooldown??180;$('#sUnk').value=s.door.on_unknown||'skip';$('#sWpOpen').checked=!!s.door.wallpad_open;$('#sEnrich').checked=!!s.match.auto_enrich;$('#sTune').checked=s.tuning_save;$('#sAb').checked=!!s.ab_enhance;
+  $('#sHang').checked=s.capture.hangup!==false;$('#sPersist').checked=s.capture.persistent!==false;$('#sScript').value=s.door.script;$('#sDoor').value=s.door.sensor||'';$('#sCool').value=s.door.cooldown??180;$('#sUnk').value=s.door.on_unknown||'skip';$('#sWpOpen').checked=!!s.door.wallpad_open;$('#sScrDelay').value=s.door.script_delay??1;$('#sRetryEvery').value=s.door.retry_every??3;$('#sRetrySec').value=s.door.retry_sec??10;$('#sEnrich').checked=!!s.match.auto_enrich;$('#sTune').checked=s.tuning_save;$('#sAb').checked=!!s.ab_enhance;
   const t=await api('tuning');$('#sTuneInfo').textContent=`저장된 스캔 ${t.sessions}건`}
 $('#sSave').onclick=async()=>{const p={mango:{host:$('#sHost').value.trim(),port:+$('#sPort').value||22,user:$('#sUser').value.trim()||'root'},
-  match:{},capture:{},door:{script:$('#sScript').value.trim(),sensor:$('#sDoor').value.trim(),cooldown:+$('#sCool').value||0,on_unknown:$('#sUnk').value,wallpad_open:$('#sWpOpen').checked},tuning_save:$('#sTune').checked,ab_enhance:$('#sAb').checked};
+  match:{},capture:{},door:{script:$('#sScript').value.trim(),sensor:$('#sDoor').value.trim(),cooldown:+$('#sCool').value||0,on_unknown:$('#sUnk').value,wallpad_open:$('#sWpOpen').checked,script_delay:+$('#sScrDelay').value||0,retry_every:+$('#sRetryEvery').value||3,retry_sec:+$('#sRetrySec').value||0},tuning_save:$('#sTune').checked,ab_enhance:$('#sAb').checked};
   $$('#t-settings input[type=range]').forEach(i=>p[i.dataset.g][i.dataset.k]=+i.value);
   p.match.auto_enrich=$('#sEnrich').checked;
   p.capture.hangup=$('#sHang').checked;p.capture.persistent=$('#sPersist').checked;

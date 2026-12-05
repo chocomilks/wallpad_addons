@@ -462,21 +462,27 @@ class Scanner:
                         raise RuntimeError(f"월패드 응답 이상: {resp or '없음'}")
                     return True
 
-                # 월패드(유선)로 바로 열고, 스크립트(EW11 등)도 예비로 함께 — 열기 명령이 겹쳐도 무해
-                jobs = {"script": via_script()}
-                if st["door"].get("wallpad_open"):
-                    jobs = {"wallpad": via_wallpad(), **jobs}
-                res = await asyncio.gather(*jobs.values(), return_exceptions=True)
-                errs = []
-                for name, r in zip(jobs, res):
-                    if r is True:
+                wp = bool(st["door"].get("wallpad_open"))
+                if wp:
+                    # 월패드(유선)로 먼저 열고, 스크립트(EW11 등)와 재전송은 뒤에서 — 두 경로가 같은 순간
+                    # 무선 모듈로 나가면 신호가 겹쳐 둘 다 씹힐 수 있어서 스크립트는 조금 늦게 보냄
+                    try:
+                        await via_wallpad()
                         opened = True
-                        decision.setdefault("opened_via", []).append(name)
-                    else:
-                        errs.append(f"{name}: {r}")
-                        log.error("문 열기 실패(%s): %s", name, r)
-                if errs:
-                    decision["open_error"] = "; ".join(errs)
+                        decision["opened_via"] = ["wallpad"]
+                    except Exception as e:  # noqa: BLE001
+                        decision["open_error"] = f"wallpad: {e}"
+                        log.error("문 열기 실패(wallpad): %s", e)
+                if not opened:
+                    try:   # 월패드를 안 쓰거나 실패하면 스크립트를 바로
+                        await via_script()
+                        opened = True
+                        decision.setdefault("opened_via", []).append("script")
+                    except Exception as e:  # noqa: BLE001
+                        decision["open_error"] = "; ".join(x for x in (decision.get("open_error"), f"script: {e}") if x)
+                        log.error("문 열기 실패(script): %s", e)
+                elif wp:
+                    asyncio.create_task(self._open_follow(st, sensor, via_script, via_wallpad))
             decision["opened"] = opened
             return decision
         if decision:
@@ -485,6 +491,54 @@ class Scanner:
             return {"result": "phone_missing", **phone_missing, "best": best_seen}
         faces_seen = sum(1 for x in sess["frames"] if x.get("face"))
         return {"result": "no_match" if faces_seen else "no_face", "best": best_seen}
+
+    async def _door_on(self, sensor) -> bool:
+        try:
+            ds = await ha.state(sensor)
+            return bool(ds and ds.get("state") == "on")
+        except Exception:  # noqa: BLE001
+            return False
+
+    async def _open_follow(self, st, sensor, via_script, via_wallpad):
+        """월패드로 연 뒤: 조금 늦게 스크립트(예비 경로), 그리고 문 열림센서가 열릴 때까지 월패드로 다시 보냄.
+        도어락이 무선 신호를 놓치는 경우 대비. 열기 명령은 겹쳐도 무해하고, 제한 시간이 지나면 멈춤."""
+        d = st["door"]
+        t0 = time.time()
+        delay = float(d.get("script_delay", 1.0))
+        every = max(1.0, float(d.get("retry_every", 3.0)))
+        limit = float(d.get("retry_sec", 10.0)) if sensor else 0.0
+        try:
+            await asyncio.sleep(delay)
+            if sensor and await self._door_on(sensor):
+                log.info("문 열림 확인 (%.1f초) — 예비 스크립트 생략", time.time() - t0)
+                return
+            try:
+                await via_script()
+            except Exception as e:  # noqa: BLE001
+                log.error("문 열기 실패(script, 예비): %s", e)
+            if limit <= 0:
+                return
+            n = 0
+            while True:
+                nxt = t0 + every * (n + 1)
+                # 다음 재전송까지 0.5초 간격으로 문 상태 확인
+                while time.time() < nxt:
+                    if await self._door_on(sensor):
+                        log.info("문 열림 확인 (%.1f초%s)", time.time() - t0, f", 다시 보낸 횟수 {n}" if n else "")
+                        return
+                    await asyncio.sleep(0.5)
+                if time.time() - t0 > limit:
+                    log.warning("문 열림이 %d초 안에 확인되지 않음 (다시 보낸 횟수 %d) — 사람이 문을 열지 않았거나 도어락이 신호를 못 받음",
+                                int(limit), n)
+                    return
+                n += 1
+                try:
+                    await via_wallpad()
+                    log.info("문이 아직 닫혀 있어 월패드로 다시 보냄 (%d번째, %.1f초)", n, time.time() - t0)
+                except Exception as e:  # noqa: BLE001
+                    log.error("다시 보내기 실패(wallpad): %s", e)
+        except Exception as e:  # noqa: BLE001
+            log.warning("문 열기 후속 처리 오류: %s", e)
 
     async def _enrich(self, pid, pool, st):
         """폰 확인으로 열린 스캔 뒤 실제로 문이 열리면(문 센서), 기존 사진과 다른 얼굴을 최대 2장 자동 등록."""
