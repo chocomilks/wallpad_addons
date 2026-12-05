@@ -20,6 +20,7 @@ extern const char index_html_end[] asm("_binary_index_html_end");
 static void restart_later(void *arg)
 {
     vTaskDelay(pdMS_TO_TICKS(800));
+    dev_mark_restart(2);
     esp_restart();
 }
 
@@ -109,6 +110,7 @@ static esp_err_t h_status(httpd_req_t *r)
     cJSON_AddNumberToObject(c, "led_ma", g_cfg.led_ma);
     cJSON_AddBoolToObject(c, "pir_hi", g_cfg.pir_active_high);
     cJSON_AddNumberToObject(c, "auth_to", g_cfg.auth_timeout_s);
+    cJSON_AddNumberToObject(c, "ble_tx", g_cfg.ble_tx);
     cJSON_AddBoolToObject(c, "has_admin", g_cfg.admin_pass[0] != 0);
     char *s = cJSON_PrintUnformatted(j);
     httpd_resp_set_type(r, "application/json");
@@ -176,6 +178,11 @@ static esp_err_t h_config(httpd_req_t *r)
     if (form_get(body, "pir_gpio", v, sizeof(v))) g_cfg.pir_gpio = atoi(v);
     if (form_get(body, "pir_hi", v, sizeof(v))) g_cfg.pir_active_high = v[0] == '1';
     if (form_get(body, "auth_to", v, sizeof(v)) && atoi(v) >= 3) g_cfg.auth_timeout_s = atoi(v);
+    if (form_get(body, "ble_tx", v, sizeof(v)) && v[0]) {
+        int d = atoi(v);
+        d = d < -24 ? -24 : d > 18 ? 18 : d;
+        g_cfg.ble_tx = ((d + 24) / 3) * 3 - 24;
+    }
     if (form_get(body, "led_gpio", v, sizeof(v))) g_cfg.led_gpio = atoi(v);
     if (form_get(body, "led_n", v, sizeof(v)) && atoi(v) >= 1 && atoi(v) <= 64) g_cfg.led_count = atoi(v);
     if (form_get(body, "led_zz", v, sizeof(v))) g_cfg.led_serpentine = v[0] == '1';

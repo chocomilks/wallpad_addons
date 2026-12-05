@@ -35,6 +35,7 @@ button.p{background:#2563eb;color:#fff;border-color:#2563eb}button.d{color:#dc26
 <label>PIR GPIO (-1 = 끔)</label><input name="pir_gpio" type="number">
 <label>PIR 신호</label><select name="pir_hi"><option value="1">HIGH = 감지 (대부분의 PIR)</option><option value="0">LOW = 감지</option></select>
 <label>모르는 기기 연결 끊기까지 (초)</label><input name="auth_to" type="number" min="3">
+<label>블루투스 송신 세기 dBm (-24~+18, 기본 +9) — 낮추면 집 안에서는 안 붙고 문 앞에서만 붙게</label><select name="ble_tx"><option value="18">+18</option><option value="15">+15</option><option value="12">+12</option><option value="9">+9</option><option value="6">+6</option><option value="3">+3</option><option value="0">+0</option><option value="-3">-3</option><option value="-6">-6</option><option value="-9">-9</option><option value="-12">-12</option><option value="-15">-15</option><option value="-18">-18</option><option value="-21">-21</option><option value="-24">-24</option></select>
 <h3>얼굴인식 표시등 (WS2812B)</h3>
 <small>선 3개: 5V · GND · DIN(아래 GPIO). Doorface 진행 상황을 보여줍니다. 저장 후 재시작해야 적용됩니다.</small>
 <label>표시등 GPIO (-1 = 끔)</label><input name="led_gpio" type="number">
@@ -60,7 +61,7 @@ $('#st').innerHTML=row('IP',s.ip)+row('와이파이',s.wifi_rssi?s.wifi_rssi+' d
 const b=s.ble;$('#bl').innerHTML=row('연결',b.connected?`<span class=ok>${b.address}</span> (${b.rssi} dBm)`:'없음')
 +row('페어링 모드',b.pairing?'<span class=ok>켜짐</span>':'꺼짐')+row('등록된 폰',b.bonds.length?b.bonds.join('<br>'):'없음')
 +row('최근 기록',(b.log||[]).slice(0,8).map(x=>`<small>${x.replace(/</g,'&lt;')}</small>`).join('<br>')||'없음');
-const f=$('#f');if(!f.dataset.l){for(const k of['name','ssid','mqtt_uri','mqtt_user','pir_gpio','auth_to','led_gpio','led_n','led_rot','led_bri','led_ma'])f[k].value=s.cfg[k];f.led_zz.value=s.cfg.led_zz?'1':'0';f.pir_hi.value=s.cfg.pir_hi?'1':'0';f.dataset.l=1}}
+const f=$('#f');if(!f.dataset.l){for(const k of['name','ssid','mqtt_uri','mqtt_user','pir_gpio','auth_to','ble_tx','led_gpio','led_n','led_rot','led_bri','led_ma'])f[k].value=s.cfg[k];f.led_zz.value=s.cfg.led_zz?'1':'0';f.pir_hi.value=s.cfg.pir_hi?'1':'0';f.dataset.l=1}}
 async function ledTest(){const r=await fetch('api/led_test',{method:'POST'});$('#lt').textContent=r.ok?'테스트 중…':await r.text()}
 async function act(a){await fetch('api/'+a,{method:'POST'});setTimeout(load,500)}
 $('#f').onsubmit=async e=>{e.preventDefault();const d=new URLSearchParams(new FormData(e.target));

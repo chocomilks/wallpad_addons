@@ -54,6 +54,29 @@ static void ap_timer_cb(void *arg)
     }
 }
 
+// 와이파이 끊김 기록·자동 재시작
+static int64_t s_disc_since;      // 끊긴 시각(us), 0 = 연결 중
+static int s_disc_n, s_disc_reason, s_last_rssi = 0;
+static bool s_boot_conn = true;   // 부팅 후 첫 연결
+static esp_timer_handle_t s_watch;
+
+static void watch_cb(void *arg)   // 10초마다: 3분 넘게 공유기에 못 붙으면 재시작 (설정용 AP에 누가 붙어 있으면 보류)
+{
+    if (!g_cfg.ssid[0] || s_connected || !s_disc_since) {
+        return;
+    }
+    if (esp_timer_get_time() - s_disc_since < 180LL * 1000000) {
+        return;
+    }
+    wifi_sta_list_t l;
+    if (s_ap_on && esp_wifi_ap_get_sta_list(&l) == ESP_OK && l.num > 0) {
+        return;
+    }
+    ESP_LOGW(TAG, "공유기 연결이 3분 넘게 안 돼서 재시작");
+    dev_mark_restart(1);
+    esp_restart();
+}
+
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
@@ -61,6 +84,14 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
             esp_wifi_connect();
         }
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        wifi_event_sta_disconnected_t *d = (wifi_event_sta_disconnected_t *)data;
+        if (s_connected || !s_disc_since) {   // 연결돼 있다가 처음 끊긴 순간만 기록 (재시도마다 남기면 기록이 밀림)
+            s_disc_since = esp_timer_get_time();
+            s_disc_n = 0;
+            dev_log("와이파이 끊김 이유%d 신호%d", d->reason, d->rssi ? d->rssi : s_last_rssi);
+        }
+        s_disc_n++;
+        s_disc_reason = d->reason;
         s_connected = false;
         strlcpy(s_ip, "-", sizeof(s_ip));
         if (g_cfg.ssid[0]) {
@@ -75,6 +106,26 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&e->ip_info.ip));
         s_connected = true;
         esp_timer_stop(s_ap_timer);
+        {
+            wifi_ap_record_t ap;
+            int rssi = 0, ch = 0;
+            if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+                rssi = ap.rssi;
+                ch = ap.primary;
+                s_last_rssi = rssi;
+            }
+            if (s_boot_conn) {
+                dev_log("와이파이 연결 ch%d 신호%d (부팅 후 %ds)", ch, rssi,
+                        (int)((esp_timer_get_time() - s_disc_since) / 1000000));
+            } else if (s_disc_since) {
+                dev_log("와이파이 연결 ch%d 신호%d (끊긴지 %ds, 재시도%d, 이유%d)", ch, rssi,
+                        (int)((esp_timer_get_time() - s_disc_since) / 1000000), s_disc_n, s_disc_reason);
+            } else {
+                dev_log("와이파이 연결 ch%d 신호%d", ch, rssi);
+            }
+            s_disc_since = 0;
+            s_boot_conn = false;
+        }
         ESP_LOGI(TAG, "공유기 연결됨: %s", s_ip);
         stop_ap();
         // OTA 후 첫 부팅이면 정상으로 확정 (안 하면 다음 재부팅 때 이전 펌웨어로 되돌아감)
@@ -98,6 +149,10 @@ void net_start(void)
 
     const esp_timer_create_args_t ta = {.callback = ap_timer_cb, .name = "ap"};
     esp_timer_create(&ta, &s_ap_timer);
+    const esp_timer_create_args_t tw = {.callback = watch_cb, .name = "wifi_watch"};
+    esp_timer_create(&tw, &s_watch);
+    esp_timer_start_periodic(s_watch, 10 * 1000000LL);
+    s_disc_since = esp_timer_get_time();   // 부팅 직후도 '아직 못 붙음'으로 셈 (3분 안에 못 붙으면 재시작)
 
     if (g_cfg.ssid[0]) {
         wifi_config_t sta = {0};
@@ -123,6 +178,7 @@ int net_sta_rssi(void)
 {
     wifi_ap_record_t ap;
     if (s_connected && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+        s_last_rssi = ap.rssi;
         return ap.rssi;
     }
     return 0;

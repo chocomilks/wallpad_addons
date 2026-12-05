@@ -20,6 +20,9 @@
 #include "freertos/task.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
+#include "esp_bt.h"
+#include "esp_system.h"
+#include "esp_attr.h"
 #include "app.h"
 
 static const char *TAG = "ble";
@@ -70,13 +73,13 @@ static int s_blog_cnt, s_blog_head;
 static SemaphoreHandle_t s_blog_mtx;
 static int s_last_bonds = -1;
 
-static void blog(const char *fmt, ...)   // 블루투스 콜백에서도 호출 — 스택 작게
+static void blog_v(const char *fmt, va_list ap)
 {
+    if (!s_blog_mtx) {
+        s_blog_mtx = xSemaphoreCreateMutex();   // 와이파이 쪽이 블루투스보다 먼저 기록할 수 있어서
+    }
     char b[60];
-    va_list ap;
-    va_start(ap, fmt);
     vsnprintf(b, sizeof(b), fmt, ap);
-    va_end(ap);
     ESP_LOGI(TAG, "[기록] %s", b);
     if (!s_blog_mtx || xSemaphoreTake(s_blog_mtx, pdMS_TO_TICKS(50)) != pdTRUE) {
         return;
@@ -90,6 +93,73 @@ static void blog(const char *fmt, ...)   // 블루투스 콜백에서도 호출 
     }
     xSemaphoreGive(s_blog_mtx);
     note(N_LOG, false, NULL);
+}
+
+static void blog(const char *fmt, ...)   // 블루투스 콜백에서도 호출 — 스택 작게
+{
+    va_list ap;
+    va_start(ap, fmt);
+    blog_v(fmt, ap);
+    va_end(ap);
+}
+
+void dev_log(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    blog_v(fmt, ap);
+    va_end(ap);
+}
+
+void dev_log_publish(void) { note(N_LOG, false, NULL); }
+
+// 재시작 직전 이유를 남겨 두는 곳 (전원이 끊기지 않는 재시작이면 유지됨)
+RTC_NOINIT_ATTR static uint32_t s_rst_magic;
+RTC_NOINIT_ATTR static uint32_t s_rst_why;
+#define RST_MAGIC 0x48534C31u
+
+void dev_mark_restart(uint32_t why)
+{
+    s_rst_magic = RST_MAGIC;
+    s_rst_why = why;
+}
+
+static void log_boot(void)
+{
+    const char *r;
+    switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: r = "전원"; break;
+    case ESP_RST_SW: r = "소프트웨어"; break;
+    case ESP_RST_PANIC: r = "오류로 멈춤(패닉)"; break;
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT: r = "워치독"; break;
+    case ESP_RST_BROWNOUT: r = "전압 부족"; break;
+    default: r = "기타"; break;
+    }
+    const char *why = "";
+    if (s_rst_magic == RST_MAGIC) {
+        why = s_rst_why == 1 ? " — 와이파이 3분 끊김 자동 재시작" : s_rst_why == 2 ? " — 설정 저장/버튼" : "";
+    }
+    s_rst_magic = 0;
+    blog("부팅 v%s (이유: %s%s)", FW_VERSION, r, why);
+}
+
+static esp_power_level_t tx_level(int dbm)
+{
+    int l = (dbm + 24) / 3;
+    return (esp_power_level_t)(l < 0 ? 0 : l > 14 ? 14 : l);   // -24 ~ +18 dBm
+}
+
+void ble_apply_tx(void)
+{
+    esp_power_level_t l = tx_level(g_cfg.ble_tx);
+    esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_DEFAULT, l);
+    esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_ADV, l);
+    for (int i = 0; i < 3; i++) {   // 이미 연결된 상대에도
+        esp_ble_tx_power_set((esp_ble_power_type_t)(ESP_BLE_PWR_TYPE_CONN_HDL0 + i), l);
+    }
+    blog("송신 세기 %+d dBm", (int)l * 3 - 24);
 }
 
 int ble_log_dump(char *out, int len)   // JSON 배열 (최신이 앞) — "가동 12345초 내용"
@@ -115,12 +185,13 @@ static int bond_count(void)
 static void note_task(void *arg)
 {
     note_t n;
-    s_last_bonds = bond_count();
     while (1) {
         if (xQueueReceive(s_noteq, &n, pdMS_TO_TICKS(30000)) != pdTRUE) {
             // 30초마다 본딩 수 확인 — 블루투스 라이브러리가 스스로 지우는 경우도 잡기 위해
             int b = bond_count();
-            if (b != s_last_bonds) {
+            if (s_last_bonds < 0) {
+                s_last_bonds = b;   // 첫 확인은 기준값만
+            } else if (b != s_last_bonds) {
                 blog("본딩 수 바뀜 %d→%d (펌웨어가 지운 것 아님)", s_last_bonds, b);
                 s_last_bonds = b;
                 mqtt_pub_bonds();
@@ -421,9 +492,12 @@ static void rssi_task(void *arg)
 
 void ble_start(void)
 {
-    s_blog_mtx = xSemaphoreCreateMutex();
-    s_noteq = xQueueCreate(8, sizeof(note_t));
+    if (!s_blog_mtx) {
+        s_blog_mtx = xSemaphoreCreateMutex();
+    }
+    s_noteq = xQueueCreate(12, sizeof(note_t));
     xTaskCreate(note_task, "ble_note", 6144, NULL, 4, NULL);
+    log_boot();
     const esp_timer_create_args_t g = {.callback = guard_cb, .name = "ble_guard"};
     esp_timer_create(&g, &s_guard_timer);
     const esp_timer_create_args_t pt = {.callback = pair_timeout_cb, .name = "ble_pair"};
@@ -435,6 +509,7 @@ void ble_start(void)
     ESP_ERROR_CHECK(esp_bt_controller_enable(ESP_BT_MODE_BLE));
     ESP_ERROR_CHECK(esp_bluedroid_init());
     ESP_ERROR_CHECK(esp_bluedroid_enable());
+    ble_apply_tx();
     ESP_ERROR_CHECK(esp_ble_gap_register_callback(gap_cb));
     ESP_ERROR_CHECK(esp_ble_gatts_register_callback(gatts_cb));
 

@@ -1,3 +1,4 @@
+#include <stdlib.h>
 // MQTT + Home Assistant 자동 등록(Discovery)
 // 토픽: hallway/<id>/...   등록: homeassistant/<domain>/hallway_<id>/<obj>/config
 #include <string.h>
@@ -129,6 +130,17 @@ static void publish_discovery(void)
              "\"json_attributes_topic\":\"%s/ble/log\",\"icon\":\"mdi:text-box-search\",\"entity_category\":\"diagnostic\"",
              s_base, s_base);
     disc("sensor", "ble_log", b);
+    snprintf(b, sizeof(b), "\"name\":\"BLE 송신 세기\",\"state_topic\":\"%s/ble/tx\",\"command_topic\":\"%s/cmd/ble_tx\","
+             "\"min\":-24,\"max\":18,\"step\":3,\"unit_of_measurement\":\"dBm\",\"mode\":\"slider\","
+             "\"icon\":\"mdi:signal-distance-variant\",\"entity_category\":\"config\"", s_base, s_base);
+    disc("number", "ble_tx", b);
+}
+
+void mqtt_pub_ble_tx(void)
+{
+    char v[8];
+    snprintf(v, sizeof(v), "%d", g_cfg.ble_tx);
+    pub("ble/tx", v, true);
 }
 
 void mqtt_pub_blelog(const char *json)   // {"last": 최신 한 줄, "log": [...]} — HA 기록에 시각과 함께 남음
@@ -156,6 +168,8 @@ static void publish_states(void)
     mqtt_pub_ble(c, a, r);
     mqtt_pub_pairing(ble_pairing());
     mqtt_pub_bonds();
+    mqtt_pub_ble_tx();
+    dev_log_publish();   // 끊겨 있던 동안의 기록(와이파이 끊김 등)도 보냄
 }
 
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -213,7 +227,15 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
             ble_set_pairing(strcmp(val, "ON") == 0);
         } else if (strcmp(cmd, "forget") == 0) {
             ble_forget_all();
+        } else if (strcmp(cmd, "ble_tx") == 0) {
+            int d = atoi(val);
+            d = d < -24 ? -24 : d > 18 ? 18 : d;
+            g_cfg.ble_tx = ((d + 24) / 3) * 3 - 24;
+            ble_apply_tx();
+            cfg_save();
+            mqtt_pub_ble_tx();
         } else if (strcmp(cmd, "restart") == 0) {
+            dev_mark_restart(2);
             pub("status", "offline", true);
             vTaskDelay(pdMS_TO_TICKS(300));
             esp_restart();
