@@ -8,7 +8,9 @@
  *  - 숫자 색: 호출 실패 tomato · 도착 lightgreen · 거의 도착 orange · 호출 추적/이동 lightblue · 그 외 기본 글자색
  *    (기존 층수 화면 button-card 템플릿과 같은 규칙)
  *
- * 크기는 부모 font-size 를 따른다(1em = 숫자 높이). button-card custom_fields 안에 card 로 넣어 쓴다.
+ * 층수 화면 가운데 카드 전체(위 라벨 · 가운데 층수 · 아래 상태 문구)를 그린다. 상태 문구 규칙도 기존 템플릿과 같다.
+ * button-card 안에 넣지 않는다: 그 안의 카드는 리소스가 늦게 오면 '구성 오류'로 남고 다시 그려지지 않음
+ * (vertical-stack 등 일반 위치에선 HA 가 코드 도착 뒤 다시 그려 준다).
  * 애니메이션은 requestAnimationFrame 으로 직접 계산(CSS transition 없이) — 0.7초마다 다시 그려도 끊기지 않게.
  *
  * 설정 (모두 생략 가능):
@@ -20,8 +22,10 @@
  *   phase_entity: input_select.elevator_phase
  *   call_status_entity: input_select.elevator_call_status
  *   weight: 300            # 숫자 굵기 (월패드처럼 얇게)
+ *   label: 엘리베이터 현재 위치
+ *   min_height: calc(100vh - 300px)
  */
-const EV_FLOOR_CARD_VERSION = "1.0.0";
+const EV_FLOOR_CARD_VERSION = "1.1.0";
 const ROLL_MS = 600;
 const CHEVRON_PERIOD_MS = 1100;
 const ARRIVED_RECENT_MS = 60000;
@@ -34,6 +38,8 @@ const DEFAULTS = {
   phase_entity: "input_select.elevator_phase",
   call_status_entity: "input_select.elevator_call_status",
   weight: 300,
+  label: "엘리베이터 현재 위치",
+  min_height: "calc(100vh - 300px)",
 };
 
 /** "7" → 7, "B1" → -1, 그 외 null */
@@ -74,13 +80,29 @@ function evView(states, c, now) {
   else if (t === "active" && p === "near") color = "orange";
   else if (t === "active") color = "lightblue";
   else if (m === "active" && dirMoving) color = "lightblue";
-  return { floor, dir: dirMoving ? d : "stop", moving: live && dirMoving, color };
+  let sub;
+  if (call === "failed") sub = "호출 실패";
+  else if (t === "active") {
+    sub = p === "wait" ? "호출 접수 중…" : p === "near" ? "거의 도착!" : p === "arrived" ? "도착했어요"
+      : d === "up" ? "올라가는 중" : d === "down" ? "내려가는 중" : "이동 중";
+  } else if (m === "active") {
+    sub = d === "up" ? "올라가는 중" : d === "down" ? "내려가는 중" : "현황 보는 중";
+  } else sub = p === "arrived" && recent ? "도착했어요" : "대기 중";
+  return { floor, dir: dirMoving ? d : "stop", moving: live && dirMoving, color, sub };
 }
 
 class EvFloorCard extends HTMLElement {
   setConfig(config) {
     this._c = Object.assign({}, DEFAULTS, config || {});
-    if (this._root) this._root.querySelector(".num").style.fontWeight = this._c.weight;
+    if (this._root) this._applyConfig();
+  }
+
+  _applyConfig() {
+    const c = this._c || DEFAULTS;
+    this._root.querySelector(".num").style.fontWeight = c.weight;
+    this._label.textContent = c.label;
+    this._label.style.display = c.label ? "" : "none";
+    this._cardEl.style.minHeight = c.min_height;
   }
 
   set hass(hass) {
@@ -108,7 +130,12 @@ class EvFloorCard extends HTMLElement {
     const r = this.attachShadow({ mode: "open" });
     r.innerHTML = `
       <style>
-        :host { display: block; line-height: 1; }
+        :host { display: block; }
+        .card { box-sizing: border-box; display: flex; flex-direction: column; align-items: center;
+                background: #000; padding: 16px; color: var(--primary-text-color); }
+        .label { font-size: 6vmin; opacity: 0.7; }
+        .mid { flex: 1; display: flex; align-items: center; justify-content: center; font-size: 42vmin; line-height: 1; }
+        .sub { font-size: 8vmin; font-weight: 600; }
         .wrap { display: flex; align-items: center; justify-content: center; gap: 0.08em; }
         .num { position: relative; overflow: hidden; height: 1.08em; text-align: center; }
         .num .sizer { visibility: hidden; display: block; white-space: nowrap; line-height: 1.08em; padding: 0 0.04em; }
@@ -117,9 +144,13 @@ class EvFloorCard extends HTMLElement {
         svg { width: 0.24em; height: 0.66em; overflow: visible; flex: none; }
         polyline { fill: none; stroke: lightblue; stroke-width: 9; stroke-linecap: round; stroke-linejoin: round; }
       </style>
-      <div class="wrap">
-        <div class="num"><span class="sizer"></span><span class="t a"></span><span class="t b"></span></div>
-        <svg viewBox="0 0 40 110" aria-hidden="true"><polyline/><polyline/><polyline/></svg>
+      <div class="card">
+        <div class="label"></div>
+        <div class="mid"><div class="wrap">
+          <div class="num"><span class="sizer"></span><span class="t a"></span><span class="t b"></span></div>
+          <svg viewBox="0 0 40 110" aria-hidden="true"><polyline/><polyline/><polyline/></svg>
+        </div></div>
+        <div class="sub"></div>
       </div>`;
     this._root = r;
     this._sizer = r.querySelector(".sizer");
@@ -128,7 +159,10 @@ class EvFloorCard extends HTMLElement {
     this._spare.style.opacity = "0";
     this._svg = r.querySelector("svg");
     this._lines = Array.from(r.querySelectorAll("polyline"));
-    r.querySelector(".num").style.fontWeight = (this._c || DEFAULTS).weight;
+    this._label = r.querySelector(".label");
+    this._subEl = r.querySelector(".sub");
+    this._cardEl = r.querySelector(".card");
+    this._applyConfig();
     this._dir = null;
   }
 
@@ -137,6 +171,7 @@ class EvFloorCard extends HTMLElement {
     const v = evView(this._hass.states, this._c, Date.now());
     this._cur.style.color = v.color;
     this._spare.style.color = v.color;
+    if (this._subEl.textContent !== v.sub) this._subEl.textContent = v.sub;
     this._setFloor(v.floor, v.dir);
     this._setChevrons(v.moving ? v.dir : null);
   }
