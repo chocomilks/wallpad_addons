@@ -134,6 +134,10 @@ static void publish_discovery(void)
              "\"min\":-24,\"max\":18,\"step\":3,\"unit_of_measurement\":\"dBm\",\"mode\":\"slider\","
              "\"icon\":\"mdi:signal-distance-variant\",\"entity_category\":\"config\"", s_base, s_base);
     disc("number", "ble_tx", b);
+    snprintf(b, sizeof(b), "\"name\":\"PIR 기록\",\"state_topic\":\"%s/pir/log\",\"value_template\":\"{{ value_json.last }}\","
+             "\"json_attributes_topic\":\"%s/pir/log\",\"icon\":\"mdi:motion-sensor\",\"entity_category\":\"diagnostic\"",
+             s_base, s_base);
+    disc("sensor", "pir_log", b);
 }
 
 void mqtt_pub_ble_tx(void)
@@ -159,6 +163,22 @@ void mqtt_pub_blelog(const char *json)   // {"last": 최신 한 줄, "log": [...
     pub("ble/log", m, true);
 }
 
+void mqtt_pub_pirlog(const char *json)   // {"last": 최신 한 줄, "log": [...]}
+{
+    if (!s_up) {
+        return;
+    }
+    static char m[20 * 80 + 160];
+    const char *q1 = strchr(json, '"');
+    const char *q2 = q1 ? strchr(q1 + 1, '"') : NULL;
+    int ll = (q1 && q2) ? (int)(q2 - q1 - 1) : 0;
+    if (ll > 120) {
+        ll = 120;
+    }
+    snprintf(m, sizeof(m), "{\"last\":\"%.*s\",\"log\":%s}", ll, q1 ? q1 + 1 : "", json);
+    pub("pir/log", m, true);
+}
+
 static void publish_states(void)
 {
     mqtt_pub_motion(pir_state());
@@ -170,6 +190,7 @@ static void publish_states(void)
     mqtt_pub_bonds();
     mqtt_pub_ble_tx();
     dev_log_publish();   // 끊겨 있던 동안의 기록(와이파이 끊김 등)도 보냄
+    pir_log_publish();
 }
 
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)

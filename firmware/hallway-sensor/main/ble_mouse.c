@@ -400,8 +400,15 @@ bool ble_connected(char *addr_out, int *rssi_out)
     return s_auth;
 }
 
+static volatile int64_t s_ble_evt_us;   // 마지막 블루투스 연결 관련 이벤트 시각 (PIR 오작동 진단용)
+int64_t ble_last_event_us(void) { return s_ble_evt_us; }
+
 static void gap_cb(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *p)
 {
+    if (event != ESP_GAP_BLE_ADV_DATA_SET_COMPLETE_EVT && event != ESP_GAP_BLE_ADV_START_COMPLETE_EVT &&
+        event != ESP_GAP_BLE_ADV_STOP_COMPLETE_EVT && event != ESP_GAP_BLE_SCAN_RSP_DATA_SET_COMPLETE_EVT) {
+        s_ble_evt_us = esp_timer_get_time();
+    }
     switch (event) {
     case ESP_GAP_BLE_ADV_DATA_SET_COMPLETE_EVT:
         s_adv_data_ready = true;
@@ -461,6 +468,9 @@ static void gap_cb(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *p)
 static void gatts_cb(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_if, esp_ble_gatts_cb_param_t *p)
 {
     esp_hidd_gatts_event_handler(event, gatts_if, p);   // HID 서비스 처리는 라이브러리에 맡김
+    if (event == ESP_GATTS_CONNECT_EVT || event == ESP_GATTS_DISCONNECT_EVT) {
+        s_ble_evt_us = esp_timer_get_time();
+    }
     if (event == ESP_GATTS_CONNECT_EVT) {
         if (!s_conn) {
             s_conn = true;

@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include "esp_err.h"
 
-#define FW_VERSION "0.1.6"
+#define FW_VERSION "0.1.7"
 
 // ---------- 설정 (NVS) ----------
 typedef struct {
@@ -43,7 +43,8 @@ void net_ip_str(char *buf, int len);
 void net_note_web(void);                              // 설정 페이지 요청 있음 (재시작 미룸 판단용)
 void net_wifi_tx_reassert(int *before, int *after);   // 와이파이 송신 세기 기준값으로 다시 맞춤 (0.25dBm 단위)
 void tx_guard_arm(int prev);                          // 송신 세기 바꿈: 와이파이가 끊기면 prev로 되돌림
-uint32_t dev_take_restart_why(void);                  // 직전 재시작 이유 (읽으면 지움)
+uint32_t dev_take_restart_why(void);
+int64_t net_last_event_us(void);                     // 마지막 와이파이 이벤트 시각 (PIR 진단용)                  // 직전 재시작 이유 (읽으면 지움)
 
 // ---------- 웹 ----------
 void web_start(void);
@@ -59,6 +60,7 @@ void mqtt_pub_pairing(bool on);
 void mqtt_pub_bonds(void);   // 본딩 목록 바뀌면 HA 엔티티 다시 등록
 void mqtt_pub_blelog(const char *json);   // 블루투스 기록 (최신이 앞인 JSON 배열)
 void mqtt_pub_ble_tx(void);
+void mqtt_pub_pirlog(const char *json);   // PIR 기록 (최신이 앞인 JSON 배열)
 
 // ---------- BLE 마우스 ----------
 void ble_start(void);
@@ -72,11 +74,13 @@ void dev_log(const char *fmt, ...);      // 기록 한 줄 추가 (블루투스�
 void dev_log_publish(void);              // 기록 전체를 HA로 다시 보냄 (MQTT 다시 연결됐을 때)
 void ble_apply_tx(void);                 // g_cfg.ble_tx 적용
 void dev_mark_restart(uint32_t why);     // 재시작 직전 이유 남김 (1 와이파이 자동, 2 설정/버튼, 3 와이파이 깊은 재시작)
-void ble_set_tx_live(int dbm);           // 송신 세기 바로 적용 + 저장 + 확인 대기
+void ble_set_tx_live(int dbm);
+int64_t ble_last_event_us(void);         // 마지막 블루투스 연결 관련 이벤트 시각 (PIR 진단용)           // 송신 세기 바로 적용 + 저장 + 확인 대기
 
 // ---------- PIR ----------
 void pir_start(void);
 bool pir_state(void);
+void pir_log_publish(void);   // PIR 기록 다시 보냄 (MQTT 다시 연결됐을 때)
 // 핀 찾기: 후보 GPIO를 풀다운 입력으로 바꾸고 현재 레벨을 비트로 돌려줌
 int pinscan_pins(const int **list);
 uint64_t pinscan_read(void);

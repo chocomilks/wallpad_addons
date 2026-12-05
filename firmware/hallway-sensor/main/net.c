@@ -229,8 +229,12 @@ static void watch_task(void *arg)   // 5초마다
     }
 }
 
+static volatile int64_t s_wifi_evt_us;
+int64_t net_last_event_us(void) { return s_wifi_evt_us; }
+
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
+    s_wifi_evt_us = esp_timer_get_time();
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         if (g_cfg.ssid[0]) {
             esp_wifi_connect();
