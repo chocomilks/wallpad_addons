@@ -15,7 +15,7 @@ import cv2
 import numpy as np
 
 from . import ha
-from .engine import align, clahe, deinterlace
+from .engine import align, clahe, dark_boost, deinterlace, light_stats
 from .store import Events
 
 log = logging.getLogger("doorface.scan")
@@ -115,6 +115,7 @@ class Scanner:
             self._pool = {}       # 자동 보강 후보 {pid: [{sim, emb, aligned, q}]} (메모리에만)
             self._scores = []     # 프레임별 가장 큰 얼굴 [유사도, 크기, 1등 이름] — 기준 맞추기용 기록(사진 없음)
             self._ab = []         # 화질 보정 비교용 얼굴 (메모리에만, 스캔 뒤 점수만 계산)
+            self._light = {"frames": [], "faces": [], "blown": [], "retry": 0, "retry_found": 0, "retry_pass": 0}
             self._dec_i = 0       # 판정이 난 프레임 번호
             st = self.s.settings.get()
             cap, m = st["capture"], st["match"]
@@ -149,6 +150,11 @@ class Scanner:
                 result["door_unknown"] = True    # 문 센서 이상으로 얼굴+폰 정책만 허용한 스캔
             if mode != "enroll" and self._scores:
                 result["fs"] = self._scores[:40]
+            if mode != "enroll" and self._light["frames"]:
+                L = self._light
+                avg = lambda xs: int(sum(xs) / len(xs)) if xs else None   # noqa: E731
+                result["light"] = {"frame": avg(L["frames"]), "face": avg(L["faces"]), "blown": max(L["blown"]),
+                                   "retry": L["retry"], "retry_found": L["retry_found"], "retry_pass": L["retry_pass"]}
             result.update({"mode": mode, "trigger": trigger, "frames": len(sess["frames"]),
                            "duration": round(time.time() - sess["started"], 2),
                            "capture": sess.get("capture")})
@@ -290,8 +296,25 @@ class Scanner:
                 ta = time.time()
                 faces = await asyncio.to_thread(self.s.engine.analyze, img, det_size, 0.5,
                                                 1 if mode == "enroll" else MAX_FACES)
+                dark = False
+                if mode != "enroll":
+                    ls = light_stats(img, faces)
+                    if not faces and m.get("dark_retry", True):
+                        # 역광으로 얼굴이 어두워 못 찾은 사진만 강한 대비 보정본으로 한 번 더 (찾은 사진은 그대로 → 평소 속도 영향 없음)
+                        self._light["retry"] += 1
+                        faces = await asyncio.to_thread(self.s.engine.analyze, dark_boost(img), det_size, 0.5, MAX_FACES)
+                        if faces:
+                            dark = True
+                            self._light["retry_found"] += 1
+                            ls = light_stats(img, faces)
+                    self._light["frames"].append(ls["frame"])
+                    self._light["blown"].append(ls["blown"])
+                    if "face" in ls:
+                        self._light["faces"].append(ls["face"])
                 fr = {"i": idx, "t": round(time.time() - t0, 2), "face": bool(faces),
                       "cap": item["cap"], "proc": round(time.time() - ta, 2)}
+                if dark:
+                    fr["dark"] = True
                 faces_max = max(faces_max, len(faces))
                 if faces and stats["face_at"] is None:
                     stats["face_at"] = round(time.time() - t0, 2)
@@ -327,6 +350,17 @@ class Scanner:
 
                 # 프레임 안의 얼굴을 전부 판정
                 judged = [self._judge(f, persons, M, owner, m) for f in faces]
+                if dark:
+                    # 보정본에서 찾은 얼굴은 더 엄격하게: 폰이 확인되는 경로만, 기준 +dark_margin, 1장 빠른 통과·자동 보강 제외
+                    dm = float(m.get("dark_margin", 0.03))
+                    for j in judged:
+                        j["pass_s"] = False
+                        j["pass_l"] = bool(j["pass_l"] and j["sim"] >= m["thr_phone"] + dm)
+                        j["pass"] = False if j["policy"] == "strict" else j["pass_l"]
+                        j["qok_p"] = False
+                        j["dark"] = True
+                    if any(j["pass_l"] for j in judged):
+                        self._light["retry_pass"] += 1
                 passing: dict[str, dict] = {}     # 가벼운 기준 통과
                 passing_s: dict[str, dict] = {}   # 엄격 기준 통과
                 for j in judged:
@@ -345,7 +379,7 @@ class Scanner:
                         if len(pool) < 12:
                             pool.append({"sim": judged[0]["sim"], "emb": faces[0].embedding,
                                          "aligned": faces[0].aligned, "q": faces[0].quality, "i": idx})
-                    if st.get("ab_enhance") and judged[0]["qok_l"] and len(self._ab) < 20 \
+                    if st.get("ab_enhance") and not dark and judged[0]["qok_l"] and len(self._ab) < 20 \
                             and faces[0].kps is not None:
                         self._ab.append({"pid": judged[0]["pid"], "name": judged[0]["name"],
                                          "sim": judged[0]["sim"], "size": judged[0]["q"]["size"],
@@ -357,7 +391,7 @@ class Scanner:
                 j0 = judged[0]   # 가장 큰 얼굴 (화면 표시 호환용)
                 fr.update({"q": j0["q"], "quality_ok": j0["qok"], "best": j0["name"], "sim": j0["sim"],
                            "second": j0["second"], "thr": j0["thr"], "pass": any(j["pass"] for j in judged)})
-                fr["faces"] = [{"n": k + 1, "best": j["name"], "sim": j["sim"], "thr": j["thr"],
+                fr["faces"] = [{"n": k + 1, "best": j["name"], "sim": j["sim"], "thr": j["thr"], "dark": dark,
                                 "pass": j["pass"], "qok": j["qok"], "size": j["q"]["size"]}
                                for k, j in enumerate(judged)]
                 fr["streaks"] = {}

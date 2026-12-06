@@ -35,6 +35,8 @@ DEFAULT_SETTINGS = {
         "auto_enrich": False,
         "enrich_max": 20,       # 사람당 자동 추가 사진 최대(넘으면 오래된 자동 사진부터 지움, 직접 등록한 사진은 유지)
         "enrich_min_sim": 0.52, # 이 유사도 이상인 사진만 후보
+        "dark_retry": True,     # 얼굴을 못 찾은 사진만 강한 대비 보정본으로 다시 검출 (역광)
+        "dark_margin": 0.03,    # 보정본에서 찾은 얼굴: 폰 경로만, 기준 thr_phone + 이 값
         "enrich_dup": 0.90,     # 기존 사진과 이보다 비슷하면 중복이라 건너뜀        # 검출 입력 크기(작을수록 빠름, 문 앞 얼굴엔 320 충분)
     },
     "door": {"auto_open": False, "script": "script.doorface_open",
