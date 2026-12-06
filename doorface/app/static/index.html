@@ -236,7 +236,7 @@ function showRes(el,r){el.classList.remove('hide');const ok=r.result==='match';
   if(r.door_unknown)t+=' <span class="warn">· 문 센서 이상(얼굴+폰만 허용)</span>';
   t+=` <span class="mut" style="font-weight:400">· ${r.frames}장 / ${r.duration}초</span>`;
   if(r.capture)t+='<br>'+capLine(r.capture);
-  if(r.light)t+=`<br><span class="mut" style="font-size:13px;font-weight:400">밝기 화면 ${r.light.frame} · 얼굴 ${r.light.face??'-'} · 하얗게 날아감 ${r.light.blown}%${r.light.retry?` · 역광 보정 ${r.light.retry}장 중 ${r.light.retry_found}장 찾음, ${r.light.retry_pass}장 통과`:''}</span>`;
+  if(r.light)t+=`<br><span class="mut" style="font-size:13px;font-weight:400">밝기 화면 ${r.light.frame} · 얼굴 ${r.light.face??'-'} · 하얗게 날아감 ${r.light.blown}%${r.light.big_found?` · 작은 얼굴 다시 찾기 ${r.light.big_found}장`:''}${r.light.retry?` · 역광 보정 ${r.light.retry}장 중 ${r.light.retry_found}장 찾음, ${r.light.retry_pass}장 통과`:''}</span>`;
   el.innerHTML=t}
 function capLine(c,live){const n=c.ok+c.empty+c.partial;return `<span class="mut" style="font-size:13px;font-weight:400">${live?'촬영 중 · ':''}캡처 ${n}회 (정상 ${c.ok} · 실패 ${c.empty} · 잘림 ${c.partial}${c.dropped?' · 건너뜀 '+c.dropped:''}) · 장당 ${n?(c.cap_sum/n).toFixed(2):'-'}초 · 첫 정상 프레임 ${c.first_at??'-'}초</span>`}
 
