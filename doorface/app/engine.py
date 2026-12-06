@@ -132,6 +132,29 @@ def clahe(bgr: np.ndarray) -> np.ndarray:
     return cv2.cvtColor(cv2.merge((l, a, b)), cv2.COLOR_LAB2BGR)
 
 
+def dark_boost(bgr: np.ndarray) -> np.ndarray:
+    """역광으로 어두운 얼굴 다시 찾기용: 밝기(L) 채널에 강한 국소 대비 보정 (기존 clahe보다 강함).
+    12/6 역광 사진(창문이 머리 뒤): 원본 검출 0.27(엉뚱한 위치) → 이 보정 0.53(얼굴 위치)."""
+    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
+    l, a, b = cv2.split(lab)
+    l = cv2.createCLAHE(clipLimit=4.0, tileGridSize=(8, 8)).apply(l)
+    return cv2.cvtColor(cv2.merge((l, a, b)), cv2.COLOR_LAB2BGR)
+
+
+def light_stats(img: np.ndarray, faces: list) -> dict:
+    """조명 기록: 화면 평균 밝기, 하얗게 날아간 비율(%), 가장 큰 얼굴 영역 평균 밝기 (0~255)."""
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    small = g[::4, ::4]
+    out = {"frame": int(small.mean()), "blown": round(float((small >= 225).mean()) * 100, 1)}
+    if faces:
+        x1, y1, x2, y2 = [int(v) for v in faces[0].bbox]
+        h, w = g.shape
+        roi = g[max(0, y1):min(h, y2), max(0, x1):min(w, x2)]
+        if roi.size:
+            out["face"] = int(roi.mean())
+    return out
+
+
 def quality(img: np.ndarray, f: Face) -> dict:
     """정면도·선명도·크기. yaw/pitch는 5점 기반 근사값(0=정면, 1≈심한 측면)."""
     le, re, nose, ml, mr = f.kps
