@@ -115,7 +115,8 @@ class Scanner:
             self._pool = {}       # 자동 보강 후보 {pid: [{sim, emb, aligned, q}]} (메모리에만)
             self._scores = []     # 프레임별 가장 큰 얼굴 [유사도, 크기, 1등 이름] — 기준 맞추기용 기록(사진 없음)
             self._ab = []         # 화질 보정 비교용 얼굴 (메모리에만, 스캔 뒤 점수만 계산)
-            self._light = {"frames": [], "faces": [], "blown": [], "retry": 0, "retry_found": 0, "retry_pass": 0}
+            self._light = {"frames": [], "faces": [], "blown": [], "retry": 0, "retry_found": 0, "retry_pass": 0,
+                           "big": 0, "big_found": 0}
             self._dec_i = 0       # 판정이 난 프레임 번호
             st = self.s.settings.get()
             cap, m = st["capture"], st["match"]
@@ -154,7 +155,8 @@ class Scanner:
                 L = self._light
                 avg = lambda xs: int(sum(xs) / len(xs)) if xs else None   # noqa: E731
                 result["light"] = {"frame": avg(L["frames"]), "face": avg(L["faces"]), "blown": max(L["blown"]),
-                                   "retry": L["retry"], "retry_found": L["retry_found"], "retry_pass": L["retry_pass"]}
+                                   "retry": L["retry"], "retry_found": L["retry_found"], "retry_pass": L["retry_pass"],
+                                   "big": L["big"], "big_found": L["big_found"]}
             result.update({"mode": mode, "trigger": trigger, "frames": len(sess["frames"]),
                            "duration": round(time.time() - sess["started"], 2),
                            "capture": sess.get("capture")})
@@ -299,10 +301,19 @@ class Scanner:
                 dark = False
                 if mode != "enroll":
                     ls = light_stats(img, faces)
+                    big = max(int(m.get("retry_det_size", 640)), det_size)
+                    if not faces and big > det_size:
+                        # 못 찾은 사진만 더 큰 검출 크기로 한 번 더 — 키 작은 아이처럼 화면 아래쪽 작은 얼굴
+                        # (12/6 영이 사진 4장: 320에선 0장, 640에선 4장 모두 0.59~0.64로 찾음). 원본이라 판정 기준은 그대로
+                        self._light["big"] += 1
+                        faces = await asyncio.to_thread(self.s.engine.analyze, img, big, 0.5, MAX_FACES)
+                        if faces:
+                            self._light["big_found"] += 1
+                            ls = light_stats(img, faces)
                     if not faces and m.get("dark_retry", True):
                         # 역광으로 얼굴이 어두워 못 찾은 사진만 강한 대비 보정본으로 한 번 더 (찾은 사진은 그대로 → 평소 속도 영향 없음)
                         self._light["retry"] += 1
-                        faces = await asyncio.to_thread(self.s.engine.analyze, dark_boost(img), det_size, 0.5, MAX_FACES)
+                        faces = await asyncio.to_thread(self.s.engine.analyze, dark_boost(img), big, 0.5, MAX_FACES)
                         if faces:
                             dark = True
                             self._light["retry_found"] += 1
