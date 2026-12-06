@@ -14,6 +14,9 @@ import os
 import time
 from typing import AsyncIterator, Callable
 
+import cv2
+import numpy as np
+
 log = logging.getLogger("doorface.capture")
 
 CMXMM_PORT = 29720
@@ -210,6 +213,7 @@ class Capturer:
         self._persist_off_until = 0.0   # 월패드 셸 열어 두기가 실패하면 잠시 예전 방식으로
         self._stamp_ok = True           # 망고 awk 도착 시각 표시가 동작하는지 (안 되면 표시 없이 열어 두기)
         self._partial = 0               # 잘린 사진 누적(애드온 시작 이후) — 완성 확인 간격 점검용
+        self._stale = 0                 # 이전 통화의 남은 사진으로 보고 버린 수(누적)
 
     # ---------- SSH 키 ----------
     async def ensure_key(self):
@@ -336,6 +340,20 @@ class Capturer:
         ok = p.returncode == 0 and "\tdevice" in text
         return {"ok": ok, "detail": text.strip()[-800:]}
 
+    @staticmethod
+    def _same_picture(a: bytes, b: bytes) -> bool:
+        """두 JPEG가 사실상 같은 화면인지 (1/8 축소 흑백 평균 차이 < 2). 실시간 영상은 잡음 때문에 이보다 큼."""
+        if a == b:
+            return True
+        try:
+            x = cv2.imdecode(np.frombuffer(a, np.uint8), cv2.IMREAD_REDUCED_GRAYSCALE_8)
+            y = cv2.imdecode(np.frombuffer(b, np.uint8), cv2.IMREAD_REDUCED_GRAYSCALE_8)
+        except Exception:  # noqa: BLE001
+            return False
+        if x is None or y is None or x.shape != y.shape:
+            return False
+        return float(np.abs(x.astype(np.int16) - y.astype(np.int16)).mean()) < 2.0
+
     # ---------- 프레임 스트림 ----------
     async def frames(self, n: int, warmup: int, call: bool = True,
                      pace: Callable[[], float] | None = None) -> AsyncIterator[dict]:
@@ -355,6 +373,12 @@ class Capturer:
 
         buf: list[str] | None = None
         first_ok = None
+        # 이전 통화에서 남은 사진: 통화 영상이 오기 전에 첫 요청에 빈 응답 없이 바로 온 사진은 월패드에 남아 있던
+        # 지난 통화의 마지막 화면임 (12/6 19:03 복도에 아무도 없는데 첫 장만 17:41 승원 얼굴 0.829).
+        # 그런 사진과 그와 같은 화면은 버림. 영상이 멈춰 같은 화면이 이어 오는 것(연속 판정 부풀림)도 버림
+        stale_ref: bytes | None = None
+        prev_ok: bytes | None = None
+        n_stale = 0
         wp = None
         m_f = m_pend_f = m_pend_e = None   # 망고 도착 시각(@@M)
         queued = -1      # 미리 넣어 둔 요청의 장 번호 (월패드 셸이 앞 장을 끝내자마자 이어서 찍음)
@@ -494,13 +518,24 @@ class Capturer:
                     elif data[-2:] != b"\xff\xd9":
                         self._partial += 1
                         yield {**info, "jpg": None, "status": "partial"}
+                    elif call and ((first_ok is None and i == n_stale and stale_ref is None) or
+                                   (stale_ref is not None and first_ok is None and self._same_picture(data, stale_ref))):
+                        # 빈 응답 없이 첫 요청에 바로 온 사진(= 지난 통화 화면), 또는 그와 같은 화면
+                        stale_ref = stale_ref or data
+                        n_stale += 1
+                        self._stale += 1
+                        yield {**info, "jpg": None, "status": "stale"}
+                    elif prev_ok is not None and data == prev_ok:
+                        yield {**info, "jpg": None, "status": "dup"}   # 같은 화면 그대로(영상 멈춤)
                     else:
                         if first_ok is None:
                             first_ok = info["at"]
-                            log.info("준비 시간: SSH %.2f초(%s), 첫 사진 %.2f초 (빈 응답 %d번), 월패드 셸 %s",
-                                     ready_at, "미리 연결" if warm else "새 연결", first_ok, i,
+                            log.info("준비 시간: SSH %.2f초(%s), 첫 사진 %.2f초 (빈 응답 %d번%s), 월패드 셸 %s",
+                                     ready_at, "미리 연결" if warm else "새 연결", first_ok, i - n_stale,
+                                     f", 지난 통화 화면 {n_stale}장 버림" if n_stale else "",
                                      ("열어 둠(끝 표시 확인)" if eoi else "열어 둠(크기 비교)") if persist
                                      else "사진마다 새로 접속")
+                        prev_ok = data
                         yield {**info, "jpg": data, "status": "ok"}
                     i += 1
                     if i >= n:
