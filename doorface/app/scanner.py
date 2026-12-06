@@ -197,8 +197,8 @@ class Scanner:
         q: asyncio.Queue = asyncio.Queue(maxsize=0 if mode == "enroll" else 2)
         t0 = time.time()
 
-        stats = {"ok": 0, "empty": 0, "partial": 0, "dropped": 0, "first_at": None, "face_at": None,
-                 "cap_sum": 0.0}
+        stats = {"ok": 0, "empty": 0, "partial": 0, "dropped": 0, "stale": 0, "dup": 0,
+                 "first_at": None, "face_at": None, "cap_sum": 0.0}
         sess["capture"] = stats
         auto_like = mode in ("auto", "test")
         # 월패드 자동 종료(25~30초) 전에 끝내고 통화를 끊도록 최대 20초(예전 설정 28초도 20초로 제한)
@@ -219,7 +219,7 @@ class Scanner:
         async def producer():
             try:
                 async for fr in self.s.capturer.frames(n, int(cap["warmup"]), pace=pace):
-                    stats[fr["status"]] += 1
+                    stats[fr["status"]] = stats.get(fr["status"], 0) + 1
                     stats["cap_sum"] = round(stats["cap_sum"] + fr["cap"], 2)
                     if self._cancel or time.time() - t0 > hard_limit:
                         break
