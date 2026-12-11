@@ -43,7 +43,8 @@ button.p{background:#2563eb;color:#fff;border-color:#2563eb}button.d{color:#dc26
 <label>배선 방식</label><select name="led_zz"><option value="0">모든 줄 같은 방향 (대부분의 8x8 판)</option><option value="1">지그재그 (줄마다 방향이 바뀜)</option></select>
 <label>회전</label><select name="led_rot"><option value="0">0°</option><option value="1">90°</option><option value="2">180°</option><option value="3">270°</option></select>
 <label>밝기 상한 (1~255, 기본 40)</label><input name="led_bri" type="number" min="1" max="255">
-<label>전류 상한 mA (최대 500, 기본 400)</label><input name="led_ma" type="number" min="100" max="500">
+<label>흰 줄 밝기 — 위·아래 줄, 인식 중에만 켜짐 (0~255, 0 = 끔, 기본 255)</label><input name="led_wb" type="number" min="0" max="255">
+<label>전류 상한 mA (기본 400, 최대 1000 — 500 넘기려면 2A 이상 어댑터)</label><input name="led_ma" type="number" min="100" max="1000">
 <label>설정 페이지 비밀번호 (필수 · 비우면 기존 유지)</label><input name="admin" type="password">
 <button class="p" type="submit">저장 후 재시작</button></form></div>
 <div class="c"><h2>펌웨어 업데이트</h2><input type="file" id="bin" accept=".bin">
@@ -61,7 +62,7 @@ $('#st').innerHTML=row('IP',s.ip)+row('와이파이',s.wifi_rssi?s.wifi_rssi+' d
 const b=s.ble;$('#bl').innerHTML=row('연결',b.connected?`<span class=ok>${b.address}</span> (${b.rssi} dBm)`:'없음')
 +row('페어링 모드',b.pairing?'<span class=ok>켜짐</span>':'꺼짐')+row('등록된 폰',b.bonds.length?b.bonds.join('<br>'):'없음')
 +row('최근 기록',(b.log||[]).slice(0,8).map(x=>`<small>${x.replace(/</g,'&lt;')}</small>`).join('<br>')||'없음');
-const f=$('#f');if(!f.dataset.l){for(const k of['name','ssid','mqtt_uri','mqtt_user','pir_gpio','auth_to','ble_tx','led_gpio','led_n','led_rot','led_bri','led_ma'])f[k].value=s.cfg[k];f.led_zz.value=s.cfg.led_zz?'1':'0';f.pir_hi.value=s.cfg.pir_hi?'1':'0';f.dataset.l=1}}
+const f=$('#f');if(!f.dataset.l){for(const k of['name','ssid','mqtt_uri','mqtt_user','pir_gpio','auth_to','ble_tx','led_gpio','led_n','led_rot','led_bri','led_wb','led_ma'])f[k].value=s.cfg[k];f.led_zz.value=s.cfg.led_zz?'1':'0';f.pir_hi.value=s.cfg.pir_hi?'1':'0';f.dataset.l=1}}
 async function ledTest(){const r=await fetch('api/led_test',{method:'POST'});$('#lt').textContent=r.ok?'테스트 중…':await r.text()}
 async function act(a){await fetch('api/'+a,{method:'POST'});setTimeout(load,500)}
 $('#f').onsubmit=async e=>{e.preventDefault();const d=new URLSearchParams(new FormData(e.target));

@@ -47,6 +47,7 @@ void cfg_load(void)
         g_cfg.led_rot = nvs_get_i32(h, "led_rot", &v) == ESP_OK ? v : 0;
         g_cfg.led_bri = nvs_get_i32(h, "led_bri", &v) == ESP_OK ? v : 40;
         g_cfg.led_ma = nvs_get_i32(h, "led_ma", &v) == ESP_OK ? v : 400;
+        g_cfg.led_wbri = nvs_get_i32(h, "led_wb", &v) == ESP_OK ? v : 255;
         nvs_close(h);
     } else {
         strlcpy(g_cfg.name, "Hallway Sensor", sizeof(g_cfg.name));
@@ -58,6 +59,7 @@ void cfg_load(void)
         g_cfg.led_count = 64;
         g_cfg.led_bri = 40;
         g_cfg.led_ma = 400;
+        g_cfg.led_wbri = 255;
     }
     ESP_LOGI(TAG, "id=%s ssid=%s mqtt=%s pir=%d", g_dev_id, g_cfg.ssid, g_cfg.mqtt_uri, g_cfg.pir_gpio);
 }
@@ -86,6 +88,7 @@ esp_err_t cfg_save(void)
     nvs_set_i32(h, "led_rot", g_cfg.led_rot);
     nvs_set_i32(h, "led_bri", g_cfg.led_bri);
     nvs_set_i32(h, "led_ma", g_cfg.led_ma);
+    nvs_set_i32(h, "led_wb", g_cfg.led_wbri);
     e = nvs_commit(h);
     nvs_close(h);
     return e;

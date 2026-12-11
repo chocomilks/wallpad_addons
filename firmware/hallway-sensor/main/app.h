@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include "esp_err.h"
 
-#define FW_VERSION "0.1.8"
+#define FW_VERSION "0.1.9"
 
 // ---------- 설정 (NVS) ----------
 typedef struct {
@@ -25,6 +25,7 @@ typedef struct {
     bool led_serpentine;    // 지그재그 배선 (짝수/홀수 줄 방향이 번갈아 바뀜)
     int  led_rot;           // 회전 0~3 (90도 단위)
     int  led_bri;           // 밝기 상한 0~255
+    int  led_wbri;          // 위·아래 흰 줄(보조 조명) 밝기 0~255, 0이면 흰 줄 끔
     int  led_ma;            // 전류 상한 mA (LED 전체, 꺼진 LED 대기전류 포함)
 } app_cfg_t;
 
