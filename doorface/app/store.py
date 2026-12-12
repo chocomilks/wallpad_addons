@@ -49,6 +49,9 @@ DEFAULT_SETTINGS = {
              "cooldown": 180,       # 문이 열리고 닫힌 뒤 이 시간(초) 동안은 실제 스캔 건너뜀(나가는 사람)
              "on_unknown": "skip"}, # 센서 상태 모름: skip=건너뜀 / phone_only=얼굴+폰 정책만 허용하고 스캔
     "tuning_save": False,
+    # 문 앞 사진 저장(보안): 실제 스캔에서 얼굴이 잡혔거나 화면이 크게 바뀐 경우만 최대 3장. HA 백업에서는 빠짐
+    "snap": {"enabled": False, "days": 7, "max_mb": 200,
+             "change": 8},   # 화면 변화 기준(축소 흑백 평균 차이, 0~255). 얼굴이 없을 때 이 이상이면 저장
     "ab_enhance": False,    # 화질 보정 비교 기록: 판정은 원본, 보정본 점수는 스캔 뒤 따로 계산해 ab.jsonl 에만 남김(사진 없음)
 }
 
