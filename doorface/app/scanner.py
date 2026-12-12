@@ -177,22 +177,27 @@ class Scanner:
                 asyncio.create_task(self._hangup(sess))
             snap_picks = None
             if self._snap is not None:
-                sn = st.get("snap") or {}
-                snap_picks = self._snap.pick(float(sn.get("change", 8)))
-                result["chg"] = round(self._snap.max_chg, 1)   # 화면 변화(기준 맞추기용)
-                if snap_picks:
-                    result["snap"] = {"id": time.strftime("%Y%m%d-%H%M%S", time.localtime(sess["started"])) + "-" + sess["id"],
-                                      "n": len(snap_picks)}
+                # 사진 저장은 부가 기능: 여기서 무슨 오류가 나도 기록·알림은 그대로
+                try:
+                    sn = st.get("snap") or {}
+                    snap_picks = self._snap.pick(float(sn.get("change", 8)))
+                    result["chg"] = round(self._snap.max_chg, 1)   # 화면 변화(기준 맞추기용)
+                    if snap_picks:
+                        result["snap"] = {"id": time.strftime("%Y%m%d-%H%M%S", time.localtime(sess["started"]))
+                                          + "-" + sess["id"], "n": len(snap_picks)}
+                except Exception:  # noqa: BLE001
+                    log.exception("문 앞 사진 고르기 실패 (스캔에는 영향 없음)")
+                    snap_picks = None
                 self._snap = None
             ev = None
             if mode != "enroll":
                 ev = self.s.events.add(result)
+                await self.s.notify_result(result)
             if snap_picks:
                 # 문 열기 신호를 다 보낸 뒤라 인식·문 열기 시간에 영향 없음
                 meta = {k: result.get(k) for k in ("result", "person", "sim", "opened", "trigger", "chg")}
                 meta["ts"] = sess["started"]
-                asyncio.create_task(asyncio.to_thread(self.s.snaps.save, result["snap"]["id"], snap_picks, meta))
-                await self.s.notify_result(result)
+                asyncio.create_task(self._snap_save(result["snap"]["id"], snap_picks, meta))
             if ev and self._ab:
                 asyncio.create_task(self._ab_eval(ev, self._ab))
             if (mode == "auto" and result.get("result") == "match" and result.get("opened")
@@ -347,7 +352,11 @@ class Scanner:
                 if faces and stats["face_at"] is None:
                     stats["face_at"] = round(time.time() - t0, 2)
                 if self._snap is not None:
-                    self._snap.add(idx, fr["t"], jpg, img, faces)
+                    try:
+                        self._snap.add(idx, fr["t"], jpg, img, faces)
+                    except Exception:  # noqa: BLE001 — 사진 저장 오류로 인식이 멈추지 않게 이 스캔은 저장만 끔
+                        log.exception("문 앞 사진 후보 처리 실패 (인식은 계속)")
+                        self._snap = None
                 if tuning_dir:
                     with open(os.path.join(tuning_dir, f"{idx:02d}.jpg"), "wb") as f:
                         f.write(jpg)
@@ -816,6 +825,12 @@ class Scanner:
         return cur in want, f"{ent}={stt.get('state')}"
 
     # ------------------------------------------------------------------
+    async def _snap_save(self, sid, picks, meta):
+        try:
+            await asyncio.to_thread(self.s.snaps.save, sid, picks, meta)
+        except Exception:  # noqa: BLE001
+            log.exception("문 앞 사진 저장 실패")
+
     def clean_snaps(self):
         sn = self.s.settings.get().get("snap") or {}
         return self.s.snaps.clean(float(sn.get("days", 7)), float(sn.get("max_mb", 200)))
