@@ -108,6 +108,7 @@ static esp_err_t h_status(httpd_req_t *r)
     cJSON_AddNumberToObject(c, "led_rot", g_cfg.led_rot);
     cJSON_AddNumberToObject(c, "led_bri", g_cfg.led_bri);
     cJSON_AddNumberToObject(c, "led_ma", g_cfg.led_ma);
+    cJSON_AddNumberToObject(c, "led_wb", g_cfg.led_wbri);
     cJSON_AddBoolToObject(c, "pir_hi", g_cfg.pir_active_high);
     cJSON_AddNumberToObject(c, "auth_to", g_cfg.auth_timeout_s);
     cJSON_AddNumberToObject(c, "ble_tx", g_cfg.ble_tx);
@@ -189,8 +190,9 @@ static esp_err_t h_config(httpd_req_t *r)
     if (form_get(body, "led_zz", v, sizeof(v))) g_cfg.led_serpentine = v[0] == '1';
     if (form_get(body, "led_rot", v, sizeof(v))) g_cfg.led_rot = atoi(v) & 3;
     if (form_get(body, "led_bri", v, sizeof(v)) && atoi(v) >= 1 && atoi(v) <= 255) g_cfg.led_bri = atoi(v);
-    // 전류 상한은 1A 어댑터에서 보드 몫을 남기도록 최대 500mA
-    if (form_get(body, "led_ma", v, sizeof(v)) && atoi(v) >= 100) g_cfg.led_ma = atoi(v) > 500 ? 500 : atoi(v);
+    if (form_get(body, "led_wb", v, sizeof(v)) && atoi(v) >= 0 && atoi(v) <= 255) g_cfg.led_wbri = atoi(v);
+    // 전류 상한 최대 1000mA (흰 줄을 밝게 쓰려면 2A 이상 어댑터에서 올림)
+    if (form_get(body, "led_ma", v, sizeof(v)) && atoi(v) >= 100) g_cfg.led_ma = atoi(v) > 1000 ? 1000 : atoi(v);
     if (g_cfg.led_gpio >= 0 && g_cfg.led_gpio == g_cfg.pir_gpio) {
         httpd_resp_set_status(r, "400 Bad Request");
         cfg_load();
