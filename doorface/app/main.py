@@ -21,6 +21,7 @@ from .capture import Capturer
 from .engine import Engine
 from .mqttc import Mqtt
 from .scanner import Scanner
+from .snaps import Snaps
 from .store import Events, People, Settings
 
 DATA = os.environ.get("DOORFACE_DATA", "/data")
@@ -56,6 +57,7 @@ class State:
         self.settings = Settings(DATA)
         self.people = People(DATA)
         self.events = Events(DATA)
+        self.snaps = Snaps(DATA)
         self.capturer = Capturer(DATA, self.settings)
         self.engine: Engine | None = None
         self.model_state = "대기"
@@ -195,6 +197,12 @@ async def _housekeeping():
             S.scanner.clean_tuning()
         except Exception:  # noqa: BLE001
             pass
+        try:
+            n = S.scanner.clean_snaps()
+            if n:
+                log.info("문 앞 사진 %d건 정리(보관 기간·용량)", n)
+        except Exception:  # noqa: BLE001
+            log.exception("문 앞 사진 정리 실패")
         await asyncio.sleep(3600)
 
 
@@ -404,6 +412,40 @@ async def face_img(fn: str):
 @app.get("/api/events")
 async def events(n: int = 100):
     return S.events.recent(min(n, 500))
+
+
+@app.get("/api/snaps")
+async def snaps_summary():
+    return S.snaps.summary()
+
+
+@app.post("/api/snaps/clear")
+async def snaps_clear():
+    S.snaps.clear()
+    return {"ok": True}
+
+
+@app.get("/api/snaps/{sid}")
+async def snap_meta(sid: str):
+    m = S.snaps.meta(sid)
+    if m is None:
+        raise HTTPException(404, "삭제됨 (보관 기간이 지났거나 지운 사진)")
+    return m
+
+
+@app.get("/api/snaps/{sid}/{fn}")
+async def snap_file(sid: str, fn: str):
+    if not fn.endswith(".jpg"):
+        raise HTTPException(400)
+    p = S.snaps.path(sid, fn)
+    if not p:
+        raise HTTPException(404)
+    return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.delete("/api/snaps/{sid}")
+async def snap_delete(sid: str):
+    return {"ok": S.snaps.delete(sid)}
 
 
 @app.get("/api/tuning")
