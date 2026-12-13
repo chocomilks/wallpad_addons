@@ -326,15 +326,19 @@ class Scanner:
                         self._led("ready")      # 표시등이 35초 조용하면 꺼지므로 긴 등록 촬영 중 유지
                     if not faces:
                         # 역광 등록: 실사용과 같은 순서로 다시 찾기 (큰 검출 크기 → 강한 대비 보정)
-                        big = max(int(m.get("retry_det_size", 640)), det_size)
-                        if big > det_size:
-                            faces = await asyncio.to_thread(self.s.engine.analyze, img, big, 0.5, 1)
-                        if not faces and m.get("dark_retry", True):
-                            faces = await asyncio.to_thread(self.s.engine.analyze, dark_boost(img), big, 0.5, 1)
-                            if faces:
-                                # 위치만 보정본에서 찾고, 등록할 얼굴은 원본 사진에서 다시 잘라 계산
-                                faces = await asyncio.to_thread(self.s.engine.reembed, img, faces)
-                                dark = True
+                        try:
+                            big = max(int(m.get("retry_det_size", 640)), det_size)
+                            if big > det_size:
+                                faces = await asyncio.to_thread(self.s.engine.analyze, img, big, 0.5, 1)
+                            if not faces and m.get("dark_retry", True):
+                                faces = await asyncio.to_thread(self.s.engine.analyze, dark_boost(img), big, 0.5, 1)
+                                if faces:
+                                    # 위치만 보정본에서 찾고, 등록할 얼굴은 원본 사진에서 다시 잘라 계산
+                                    faces = await asyncio.to_thread(self.s.engine.reembed, img, faces)
+                                    dark = True
+                        except Exception:  # noqa: BLE001 — 다시 찾기 실패는 이 사진만 '얼굴 없음'으로
+                            log.exception("등록 촬영 역광 다시 찾기 실패")
+                            faces, dark = [], False
                 if mode != "enroll":
                     ls = light_stats(img, faces)
                     big = max(int(m.get("retry_det_size", 640)), det_size)
