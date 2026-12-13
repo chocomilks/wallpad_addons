@@ -128,8 +128,7 @@ class Scanner:
             if mode == "enroll":
                 self.candidates.clear()
             await self.s.notify_scanning(True)
-            if mode != "enroll":
-                self._led("start")
+            self._led("start")      # 등록 촬영도: 흰 줄 보조 조명을 켜고 눈으로 카메라 위치를 알려줌
             try:
                 if self.s.engine is None:
                     raise RuntimeError("모델 준비 중")
@@ -172,6 +171,8 @@ class Scanner:
                     self._led("idle")       # 문이 이미 열렸거나 취소됨 — 조용히 끔
                 else:
                     self._led("fail")
+            else:
+                self._led("idle")           # 등록 촬영 끝: 끔
             # #201 모니터링 통화를 걸었으면 끝나고 바로 끊음 (월패드 타임아웃까지 두지 않음)
             if st["capture"].get("hangup", True) and sess.get("capture") is not None:
                 asyncio.create_task(self._hangup(sess))
@@ -247,8 +248,7 @@ class Scanner:
                         continue
                     if stats["first_at"] is None:
                         stats["first_at"] = round(time.time() - t0, 2)
-                        if mode != "enroll":
-                            self._led("ready")
+                        self._led("ready")
                     if q.full():          # 분석이 밀리면 오래된 프레임 버림
                         q.get_nowait()
                         stats["dropped"] += 1
@@ -321,6 +321,20 @@ class Scanner:
                 faces = await asyncio.to_thread(self.s.engine.analyze, img, det_size, 0.5,
                                                 1 if mode == "enroll" else MAX_FACES)
                 dark = False
+                if mode == "enroll":
+                    if idx % 10 == 0:
+                        self._led("ready")      # 표시등이 35초 조용하면 꺼지므로 긴 등록 촬영 중 유지
+                    if not faces:
+                        # 역광 등록: 실사용과 같은 순서로 다시 찾기 (큰 검출 크기 → 강한 대비 보정)
+                        big = max(int(m.get("retry_det_size", 640)), det_size)
+                        if big > det_size:
+                            faces = await asyncio.to_thread(self.s.engine.analyze, img, big, 0.5, 1)
+                        if not faces and m.get("dark_retry", True):
+                            faces = await asyncio.to_thread(self.s.engine.analyze, dark_boost(img), big, 0.5, 1)
+                            if faces:
+                                # 위치만 보정본에서 찾고, 등록할 얼굴은 원본 사진에서 다시 잘라 계산
+                                faces = await asyncio.to_thread(self.s.engine.reembed, img, faces)
+                                dark = True
                 if mode != "enroll":
                     ls = light_stats(img, faces)
                     big = max(int(m.get("retry_det_size", 640)), det_size)

@@ -201,6 +201,17 @@ class Engine:
         with self.lock:
             return self.rec.embed(crops)
 
+    def reembed(self, img: np.ndarray, faces: list[Face]) -> list[Face]:
+        """다른 사진(보정본)에서 찾은 얼굴 위치로 원본 사진에서 다시 정렬·임베딩·품질 계산 (등록 촬영용)."""
+        with self.lock:
+            for f in faces:
+                f.aligned = align(img, f.kps)
+            embs = self.rec.embed([f.aligned for f in faces])
+            for f, e in zip(faces, embs):
+                f.embedding = e.astype(np.float32)
+                f.quality = quality(img, f)
+            return faces
+
     def analyze(self, img: np.ndarray, det_size=320, det_thresh=0.5, max_faces=1) -> list[Face]:
         with self.lock:
             self.det.input_size = (int(det_size), int(det_size))

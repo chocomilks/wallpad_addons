@@ -259,7 +259,7 @@ $('#tCancel').onclick=$('#eCancel').onclick=()=>api('scan/cancel',{method:'POST'
 function enrollCard(f){const d=document.createElement('div');d.className='fr';
   if(!f.cid){d.innerHTML=(f.thumb?`<img src="${f.thumb}">`:'')+`<div class="m mut">#${f.i} 얼굴 없음</div>`;return d}
   const q=f.q,good=f.quality_ok&&q.sharp>120;d.dataset.cid=f.cid;
-  d.innerHTML=`<input type="checkbox" class="ck" ${good?'checked':''}><img src="${f.crop}"><div class="m"><b>#${f.i}</b> ${q.size}px<br><span class="mut">정면 ${q.yaw} · 선명 ${Math.round(q.sharp)}</span>${f.quality_ok?'':'<br><span class="warn">품질 미달</span>'}</div>`;
+  d.innerHTML=`<input type="checkbox" class="ck" ${good?'checked':''}><img src="${f.crop}"><div class="m"><b>#${f.i}</b> ${q.size}px<br><span class="mut">정면 ${q.yaw} · 선명 ${Math.round(q.sharp)}</span>${f.quality_ok?'':'<br><span class="warn">품질 미달</span>'}${f.dark?'<br><span class="mut">역광 보정으로 찾음</span>':''}</div>`;
   d.querySelector('.ck').onchange=updSel;d.onclick=e=>{if(e.target.tagName!=='INPUT'){const c=d.querySelector('.ck');c.checked=!c.checked;updSel()}};return d}
 function updSel(){const n=$$('#eFrames .ck').filter(c=>{c.closest('.fr').classList.toggle('sel',c.checked);return c.checked}).length;$('#eSel').textContent=n}
 async function fillWho(){PEOPLE=await api('people');const s=$('#eWho'),v=s.value;
