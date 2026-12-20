@@ -8,7 +8,8 @@
 :root{--bg:#f6f7f9;--card:#fff;--fg:#1c1f24;--mut:#6b7280;--line:#e5e7eb;--acc:#2563eb;--ok:#16a34a;--bad:#dc2626;--warn:#d97706}
 @media (prefers-color-scheme:dark){:root{--bg:#111318;--card:#1b1e25;--fg:#e8eaed;--mut:#9aa1ad;--line:#2b2f38;--acc:#60a5fa;--ok:#22c55e;--bad:#f87171;--warn:#fbbf24}}
 *{box-sizing:border-box}body{margin:0;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Noto Sans KR",sans-serif;background:var(--bg);color:var(--fg)}
-header{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line);padding:10px 14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#top{position:sticky;top:0;z-index:5}
+header{background:var(--card);border-bottom:1px solid var(--line);padding:10px 14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 header h1{font-size:16px;margin:0 8px 0 0}
 .chip{font-size:12px;padding:2px 8px;border-radius:99px;background:var(--bg);border:1px solid var(--line);color:var(--mut)}
 .chip.ok{color:var(--ok);border-color:var(--ok)}.chip.bad{color:var(--bad);border-color:var(--bad)}.chip.warn{color:var(--warn);border-color:var(--warn)}
@@ -41,6 +42,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;p
 </style>
 </head>
 <body>
+<div id="top">
 <header>
   <h1>Doorface</h1>
   <span id="cModel" class="chip">모델</span>
@@ -56,6 +58,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;p
   <button data-t="settings">설정</button>
   <button data-t="log">기록</button>
 </nav>
+</div>
 <main>
 
 <!-- 테스트 -->
@@ -353,6 +356,21 @@ async function showSnap(id){const row=$('#snap-'+CSS.escape(id));if(!row)return;
   catch(err){td.textContent='사진 없음 — '+err.message}}
 
 loadStatus();setInterval(loadStatus,5000);
+
+// iOS 컴패니언 앱(WebKit): HA가 이 패널을 숨겼다가(다른 대시보드로 이동) 다시 보여줄 때
+// 화면을 다시 그리지 않아 계속 바뀌는 상태 칩만 보이고 나머지가 빈 화면이 되는 문제 대응.
+// 다시 보이는 순간을 잡아 페이지 전체를 한 번 강제로 다시 그린다 (배치·동작은 그대로).
+let rpPending=false;
+function repaint(){if(rpPending)return;rpPending=true;
+  requestAnimationFrame(()=>{const d=document.documentElement;d.style.opacity='0.999';void d.offsetHeight;
+    requestAnimationFrame(()=>{d.style.opacity='';rpPending=false})})}
+addEventListener('resize',repaint);
+addEventListener('pageshow',repaint);
+addEventListener('focus',repaint);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)repaint()});
+if(window.ResizeObserver)new ResizeObserver(repaint).observe(document.documentElement);
+if(window.IntersectionObserver){let seen=true;
+  new IntersectionObserver(es=>{for(const e of es){if(e.isIntersecting&&!seen)repaint();seen=e.isIntersecting}}).observe(document.body)}
 </script>
 </body>
 </html>
