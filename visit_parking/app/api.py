@@ -1,0 +1,153 @@
+"""마이홈파킹 서버 통신 (조회 전용 — 등록·수정·삭제 호출은 두지 않는다)."""
+from __future__ import annotations
+
+import json
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+
+APP_VERSION = "1.19.4"
+OTHER_DEVICE = 1004  # 401 + 이 코드 = 다른 기기에서 로그인됨
+PAGE_SIZE = 10
+# 세대번호 형태의 구형 아이디는 다른 서버·형식을 써서 지원하지 않는다
+_OLD_ID = re.compile(r"^p?\d{4}-\d{4}-\d{4}-\d")
+
+
+class ApiError(Exception):
+    def __init__(self, message: str, status: int = 0, code: int | None = None):
+        super().__init__(message)
+        self.status, self.code = status, code
+
+
+class SessionExpired(ApiError):
+    """로그인이 풀림 (다른 기기 로그인 포함)."""
+
+
+class LoginFailed(ApiError):
+    """서버가 로그인을 거절함. 계정 잠김을 막기 위해 자동으로 다시 시도하지 않는다."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """인증 정보가 다른 주소로 넘어가지 않게 리다이렉트를 따라가지 않는다."""
+
+    def redirect_request(self, *_a, **_k):
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirect)
+
+
+def check_options(o: dict) -> list[str]:
+    bad = [k for k in ("login_id", "password", "api_key", "server") if not str(o.get(k) or "").strip()]
+    if _OLD_ID.match(str(o.get("login_id") or "")):
+        bad.append("login_id(세대번호 형태의 구형 아이디는 지원하지 않음)")
+    return bad
+
+
+def _http_url(u) -> str:
+    u = str(u or "").strip().rstrip("/")
+    p = urllib.parse.urlsplit(u)
+    if p.scheme not in ("http", "https") or not p.hostname:
+        raise ApiError("서버 주소 형식이 올바르지 않음")
+    return u
+
+
+class Client:
+    def __init__(self, o: dict, session: dict | None = None):
+        self.o = o
+        s = session or {}
+        # 아이디나 서버를 바꿨으면 예전 세션은 버린다
+        self.session = s if (s.get("login_id"), s.get("server")) == (o.get("login_id"), o.get("server")) else {}
+
+    def _call(self, base: str, method: str, path: str, query: dict | None = None, body: dict | None = None):
+        url = _http_url(base) + path
+        if query:
+            url += "?" + urllib.parse.urlencode({k: v for k, v in query.items() if v is not None})
+        h = {"x-api-key": self.o["api_key"], "x-app-version": APP_VERSION, "x-app-os": "android",
+             "Accept": "application/json"}
+        if self.session.get("park_id"):
+            h["park_id"] = self.session["park_id"]
+        if self.session.get("token"):
+            h["Authorization"] = "Bearer " + self.session["token"]
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            h["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data, headers=h, method=method)
+        try:
+            with _opener.open(req, timeout=15) as r:
+                raw = r.read()
+        except urllib.error.HTTPError as e:
+            code, msg = _error_body(e.read())
+            text = f"HTTP {e.code}" + (f" / {code}" if code is not None else "") + (f": {msg}" if msg else "")
+            raise (SessionExpired if e.code == 401 else ApiError)(text, e.code, code) from None
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            raise ApiError(f"서버에 연결하지 못함: {getattr(e, 'reason', e)}") from None
+        try:
+            return json.loads(raw)
+        except ValueError:
+            raise ApiError("서버 응답이 JSON이 아님") from None
+
+    def login(self) -> None:
+        self.session = {}
+        try:
+            r = self._call(self.o["server"], "POST", "/user/login",
+                           body={"login_id": self.o["login_id"], "password": self.o["password"]})
+        except ApiError as e:
+            if 400 <= e.status < 500:
+                raise LoginFailed(str(e), e.status, e.code) from None
+            raise
+        if not isinstance(r, dict) or not r.get("session_token") or not r.get("hid"):
+            raise ApiError("로그인 응답에 필요한 값이 없음 (받은 항목: "
+                           + (", ".join(sorted(r)) if isinstance(r, dict) else type(r).__name__) + ")")
+        self.session = {
+            "login_id": self.o["login_id"], "server": self.o["server"],
+            "token": str(r["session_token"]), "hid": str(r["hid"]),
+            "park_id": str(r.get("park_id") or str(r.get("uid") or "").split("-")[0]),
+            # 로그인 뒤 조회는 단지별 서버(local_url)로 간다
+            "endpoint": _http_url(r.get("local_url") or self.o["server"])}
+
+    def _get_list(self, path: str, query: dict) -> list[dict]:
+        r = self._call(self.session["endpoint"], "GET", path, query={"hid": self.session["hid"], **query})
+        if not isinstance(r, list):
+            raise ApiError(f"{path} 응답이 목록이 아님")
+        return [x for x in r if isinstance(x, dict)]
+
+    def reservations(self) -> list[dict]:
+        rows = self._get_list("/visit/reservation", {"page": 1, "size": PAGE_SIZE, "sort": "registration"})
+        return [{"id": x.get("ord_num"), "car": x.get("car_num"), "start": x.get("visit_startdate"),
+                 "end": x.get("visit_enddate"), "memo": x.get("memo")} for x in rows]
+
+    def history(self) -> list[dict]:
+        rows = self._get_list("/visit/history", {"page": 1, "size": PAGE_SIZE})
+        return [{"car": x.get("car_number"), "in": x.get("visit_in_at"), "out": x.get("visit_out_at"),
+                 "reason": x.get("visit_reason")} for x in rows]
+
+    def fetch(self) -> dict:
+        """저장된 세션으로 먼저 조회하고, 풀렸을 때만 한 번 로그인한다."""
+        fresh = False
+        if not self.session.get("token"):
+            self.login()
+            fresh = True
+        try:
+            return {"reservations": self.reservations(), "history": self.history(), "logged_in": fresh}
+        except SessionExpired:
+            if fresh:
+                raise
+        self.login()
+        return {"reservations": self.reservations(), "history": self.history(), "logged_in": True}
+
+
+def _error_body(raw: bytes) -> tuple[int | None, str]:
+    try:
+        d = json.loads(raw)
+    except ValueError:
+        return None, ""
+    if not isinstance(d, dict):
+        return None, ""
+    try:
+        code = int(d.get("error_code"))
+    except (TypeError, ValueError):
+        code = None
+    return code, str(d.get("message") or d.get("error") or "")[:200]
