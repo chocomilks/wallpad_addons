@@ -1,18 +1,32 @@
-"""마이홈파킹 서버 통신 (조회 전용 — 등록·수정·삭제 호출은 두지 않는다)."""
+"""마이홈파킹 서버 통신. 등록·취소는 한 번만 보내고 자동으로 다시 보내지 않는다."""
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import re
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timedelta, timezone
 
 log = logging.getLogger("visit_parking")
+
+try:
+    from zoneinfo import ZoneInfo
+    TZ = ZoneInfo("Asia/Seoul")
+except Exception:  # noqa: BLE001
+    TZ = timezone(timedelta(hours=9))
 
 APP_VERSION = "1.19.4"
 OTHER_DEVICE = 1004  # 401 + 이 코드 = 다른 기기에서 로그인됨
 PAGE_SIZE = 10
+MAX_PAGES = 5
+CAR_RE = re.compile(r"^(?:[가-힣]{2}\d{1,2}[가-힣]\d{4}|\d{2,3}[가-힣]\d{4})$")  # 앱과 같은 규칙
+MESSAGES = {1051: "입력값이 유효하지 않습니다", 1121: "예약을 찾을 수 없습니다",
+            1122: "같은 차량으로 해당 시간에 이미 등록된 예약이 있습니다",
+            1123: "주차 구역의 주차 가능 대수를 초과했습니다", 1124: "차량당 1일 1회만 등록할 수 있습니다",
+            1125: "예약 제한 기간을 초과했습니다"}
 # 세대번호 형태의 구형 아이디 (단지-동-호-번호). 앱처럼 앞에 p 를 붙여서 쓴다
 _OLD_ID = re.compile(r"^p?(\d{4}-\d{4}-\d{4}-\d)$")
 OLD_HOST = "https://{park}.api.thehambiz.com"
@@ -70,7 +84,8 @@ class Client:
         self.o = o
         s = session or {}
         # 아이디나 서버를 바꿨으면 예전 세션은 버린다
-        self.session = s if (s.get("login_id"), s.get("server")) == (o.get("login_id"), o.get("server")) else {}
+        same = (s.get("login_id"), s.get("server")) == (o.get("login_id"), o.get("server"))
+        self.session = s if same and s.get("uid") else {}
 
     def _call(self, base: str, method: str, path: str, query: dict | None = None, body: dict | None = None):
         url = _http_url(base) + path
@@ -92,9 +107,10 @@ class Client:
                 raw = r.read()
         except urllib.error.HTTPError as e:
             code, msg = _error_body(e.read())
+            msg = MESSAGES.get(code, msg)
             text = f"HTTP {e.code}" + (f" / {code}" if code is not None else "") + (f": {msg}" if msg else "")
             raise (SessionExpired if e.code == 401 else ApiError)(text, e.code, code) from None
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
             raise Unreachable(f"서버에 연결하지 못함: {getattr(e, 'reason', e)}") from None
         try:
             return json.loads(raw)
@@ -140,6 +156,7 @@ class Client:
             else:
                 self.session = {"login_id": self.o["login_id"], "server": self.o["server"],
                                 "token": str(r.get("session_token") or ""), "hid": str(r["hid"]),
+                                "uid": str(r.get("uid") or uid),
                                 "park_id": "", "endpoint": base}
                 log.info("구형 서버로 로그인함")
                 return
@@ -147,7 +164,7 @@ class Client:
         log.info("새 서버로 로그인함")
         self.session = {
             "login_id": self.o["login_id"], "server": self.o["server"],
-            "token": str(r["session_token"]), "hid": str(r["hid"]),
+            "token": str(r["session_token"]), "hid": str(r["hid"]), "uid": str(r.get("uid") or ""),
             "park_id": str(r.get("park_id") or str(r.get("uid") or "").split("-")[0]),
             # 로그인 뒤 조회는 단지별 서버(local_url)로 간다
             "endpoint": _http_url(r.get("local_url") or self.o["server"])}
@@ -160,15 +177,42 @@ class Client:
         return [x for x in r if isinstance(x, dict)]
 
     def reservations(self) -> list[dict]:
-        rows = self._get_list("/visit/reservation", {"page": 1, "size": PAGE_SIZE, "sort": 1})  # 0=등록순, 1=입차일순 (앱 기본값)
+        rows: list[dict] = []
+        for page in range(1, MAX_PAGES + 1):
+            # sort 0=등록순, 1=입차일순 (앱 기본값)
+            part = self._get_list("/visit/reservation", {"page": page, "size": PAGE_SIZE, "sort": 1})
+            rows += part
+            if len(part) < PAGE_SIZE:
+                break
         return [{"id": x.get("ord_num"), "car": x.get("car_num"), "start": x.get("visit_startdate"),
                  "end": x.get("visit_enddate"), "memo": x.get("memo")} for x in rows]
 
     def history(self) -> list[dict]:
         rows = self._get_list("/visit/history", {
             "page": 1, "size": PAGE_SIZE, "reg": 2, "accept": 2, "regular": 2, "io_status": 0})  # 2=전체
-        return [{"car": x.get("car_number"), "in": x.get("visit_in_at"), "out": x.get("visit_out_at"),
+        return [{"car": x.get("car_number"), "in": local_time(x.get("visit_in_at")), "out": local_time(x.get("visit_out_at")),
                  "reason": x.get("visit_reason")} for x in rows]
+
+    def rules(self) -> dict:
+        """단지별 등록 규칙."""
+        r = self._call(self.session["endpoint"], "GET", "/setting")
+        if not isinstance(r, dict):
+            raise ApiError("설정 응답 형식이 다름")
+
+        def on(k):
+            return str(r.get(k)).lower() in ("1", "true")
+        areas = [{"value": a.get("value"), "name": str(a.get("name") or a.get("value"))}
+                 for a in (r.get("reserv_restriction") or []) if isinstance(a, dict)]
+        return {"time": on("is_reserv_datetime"), "memo_required": on("is_reserv_required_memo"),
+                "areas": areas if on("is_reserv_restrict") else []}
+
+    def add(self, car: str, start: str, end: str, memo: str, area: int) -> None:
+        self._call(self.session["endpoint"], "POST", "/visit/reservation", body={
+            "uid": self.session["uid"], "hid": self.session["hid"], "car_number": car,
+            "visit_startdate": start, "visit_enddate": end, "memo": memo, "area_type": area})
+
+    def cancel(self, ord_num) -> None:
+        self._call(self.session["endpoint"], "DELETE", "/visit/reservation", query={"ord_num": ord_num})
 
     def fetch(self) -> dict:
         """저장된 세션으로 먼저 조회하고, 풀렸을 때만 한 번 로그인한다."""
@@ -198,6 +242,17 @@ class Client:
         if not out:
             raise ApiError(" / ".join(errors))
         return {**out, "errors": errors}
+
+
+def local_time(v) -> str | None:
+    """서버의 UTC 시각(...Z)을 이 기기 시간대의 'YYYY-MM-DD HH:MM'으로. 다른 형식은 그대로 둔다."""
+    if not v:
+        return None
+    try:
+        t = datetime.strptime(str(v), "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return str(v)
+    return t.astimezone(TZ).strftime("%Y-%m-%d %H:%M")
 
 
 def _error_body(raw: bytes) -> tuple[int | None, str]:

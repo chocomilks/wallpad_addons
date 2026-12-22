@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>방문차량</title>
+<style>
+:root{color-scheme:light dark;--bg:#f3f5f4;--card:#fff;--ink:#17211d;--sub:#5d6b65;--line:#d9e0dc;--go:#0b6b4f;--goink:#fff;--bad:#a92b20;--badbg:#fbeae8;--okbg:#e4f3ec}
+@media(prefers-color-scheme:dark){:root{--bg:#101513;--card:#1a211e;--ink:#e8eeeb;--sub:#9daaa4;--line:#303a35;--go:#4cc79c;--goink:#06251a;--bad:#ff9a8f;--badbg:#3a1d1a;--okbg:#17352a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif}
+main{max-width:560px;margin:0 auto;padding:16px 16px 48px}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+h1{font-size:22px;margin:0}h2{font-size:17px;margin:0 0 12px}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:16px}
+label{display:block;font-size:14px;color:var(--sub);margin-bottom:12px}
+input,select{display:block;width:100%;min-width:0;min-height:46px;margin-top:4px;padding:8px 12px;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;-webkit-appearance:none;appearance:none}
+#car{font-size:22px;font-weight:600}::placeholder{color:var(--sub);opacity:.55;font-weight:400}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}.two>*{min-width:0}
+button{min-height:44px;padding:8px 16px;font:inherit;font-weight:600;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:8px;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--go);outline-offset:1px}
+.go{width:100%;min-height:50px;color:var(--goink);background:var(--go);border-color:var(--go)}
+.bad{color:var(--bad)}
+#msg{padding:12px 16px;border-radius:8px;margin-bottom:16px;background:var(--okbg)}#msg.err{background:var(--badbg);color:var(--bad)}
+#msg:empty{display:none}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}.chips:empty{display:none}
+ul{list-style:none;margin:0;padding:0}
+li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--line)}
+li:first-child{border-top:0;padding-top:0}li:last-child{padding-bottom:0}
+li>div{min-width:0;word-break:keep-all;overflow-wrap:anywhere}li b{display:block;font-size:17px}small,.empty{color:var(--sub);font-size:14px}
+li button{flex:none}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<header><div><h1>방문차량</h1><small id="when"></small></div><button id="refresh">조회</button></header>
+<div id="msg" role="status" aria-live="polite"></div>
+<section>
+<h2>방문차량 등록</h2>
+<div class="chips" id="favs"></div>
+<form id="form">
+<label>차량번호<input id="car" autocomplete="off" placeholder="12가3456" required></label>
+<div class="two"><label>들어오는 날<input id="start" type="date" required></label><label>나가는 날<input id="end" type="date" required></label></div>
+<div class="two" id="times" hidden><label>들어오는 시간<input id="start_time" type="time" value="00:00"></label><label>나가는 시간<input id="end_time" type="time" value="23:59"></label></div>
+<label id="arealabel" hidden>주차 구역<select id="area"></select></label>
+<label><span id="memoname">방문 목적 (선택)</span><input id="memo" maxlength="100"></label>
+<button class="go" id="submit">등록</button>
+</form>
+</section>
+<section><h2>예약 목록</h2><ul id="res"></ul></section>
+<section><h2>최근 입출차</h2><ul id="hist"></ul></section>
+<section>
+<h2>자주 오는 차</h2>
+<ul id="favlist"></ul>
+<form id="favform" style="margin-top:12px">
+<div class="two"><label>이름<input id="fname" maxlength="20" placeholder="부모님" required></label><label>차량번호<input id="fcar" placeholder="12가3456" autocomplete="off" required></label></div>
+<button>저장</button>
+</form>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);let S={},busy=false;
+const el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e};
+const day=v=>{v=String(v||'').replace('T',' ').slice(0,16);return v.endsWith(' 00:00')?v.slice(0,10):v||'-'};
+const name=c=>(S.favorites.find(f=>f.car===c)||{}).name;
+const title=c=>el('b',{textContent:name(c)?`${c} · ${name(c)}`:c});
+const say=(t,err)=>{$('msg').className=err?'err':'';$('msg').textContent=t||''};
+function lock(on){busy=on;document.querySelectorAll('button').forEach(b=>b.disabled=on)}
+function fill(car){$('car').value=car;$('car').scrollIntoView({behavior:'smooth',block:'center'})}
+function list(id,rows,make,empty){$(id).replaceChildren(...(rows.length?rows.map(make):[el('li',{className:'empty',textContent:empty})]))}
+function render(s){
+  S=s;const r=s.rules;
+  $('when').textContent=(s.updated?s.updated.replace('T',' ').slice(0,16)+' 기준':'아직 조회하지 않음')+' · '+s.health.state;
+  $('times').hidden=!r.time;$('arealabel').hidden=!r.areas.length;
+  const keep=$('area').value;$('area').replaceChildren(el('option',{value:'',textContent:'선택하세요'}),...r.areas.map(a=>el('option',{value:a.value,textContent:a.name})));$('area').value=keep;
+  $('memo').required=r.memo_required;$('memoname').textContent='방문 목적'+(r.memo_required?'':' (선택)');
+  $('start').min=s.today;if(!$('start').value||$('start').value<s.today)$('start').value=s.today;
+  $('end').min=$('start').value;if($('end').value<$('start').value)$('end').value=$('start').value;
+  $('favs').replaceChildren(...s.favorites.map(f=>el('button',{type:'button',textContent:f.name,onclick:()=>fill(f.car)})));
+  list('res',s.reservations,x=>el('li',{},el('div',{},title(x.car),el('small',{textContent:`${day(x.start)} ~ ${day(x.end)}${x.memo?' · '+x.memo:''}`})),
+    el('button',{className:'bad',textContent:'취소',onclick:()=>ask(x)})),s.updated?'예약이 없습니다':'조회를 누르면 표시됩니다');
+  list('hist',s.history,x=>el('li',{},el('div',{},title(x.car),el('small',{textContent:`입차 ${x.in||'-'} · 출차 ${x.out||'-'}`})),
+    el('button',{textContent:'선택',onclick:()=>fill(x.car)})),s.updated?'기록이 없습니다':'조회를 누르면 표시됩니다');
+  list('favlist',s.favorites,f=>el('li',{},el('div',{},el('b',{textContent:f.name}),el('small',{textContent:f.car})),
+    el('button',{textContent:'삭제',onclick:()=>send('favorite/delete',f)})),'저장한 차량이 없습니다');
+  if(busy)lock(true);
+}
+/* 취소는 같은 버튼을 한 번 더 눌러야 실행 (HA 앱에서 확인 창이 막힐 수 있음) */
+let armed=null;
+function ask(x){const b=event.currentTarget;if(armed===b){armed=null;send('cancel',{id:x.id,car:x.car},'취소하는 중…');return}
+  armed=b;b.textContent='정말 취소';setTimeout(()=>{if(armed===b)armed=null;if(b.isConnected)b.textContent='취소'},4000)}
+async function send(path,body={},wait){
+  if(busy)return false;lock(true);say(wait||'');
+  try{const r=await fetch('api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const d=await r.json();if(d.state)render(d.state);say(r.ok?d.message:d.error,!r.ok);return r.ok}
+  catch(e){say('애드온 응답을 받지 못했습니다. 다시 누르기 전에 조회로 결과를 확인하세요',true);return false}
+  finally{lock(false)}
+}
+$('refresh').onclick=()=>send('refresh',{},'조회하는 중…');
+$('start').onchange=()=>{$('end').min=$('start').value;if($('end').value<$('start').value)$('end').value=$('start').value};
+$('form').onsubmit=async e=>{e.preventDefault();const d={};['car','start','end','start_time','end_time','area','memo'].forEach(k=>d[k]=$(k).value);
+  if(await send('register',d,'등록하는 중…')){$('car').value='';$('memo').value=''}scrollTo({top:0,behavior:'smooth'})};
+$('favform').onsubmit=async e=>{e.preventDefault();if(await send('favorite',{name:$('fname').value,car:$('fcar').value}))$('favform').reset()};
+fetch('api/state').then(r=>r.json()).then(render).catch(()=>say('애드온에 연결하지 못했습니다',true));
+</script>
+</body>
+</html>

@@ -1,14 +1,27 @@
 {
   "name": "Visit Parking 방문차량",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "slug": "visit_parking",
-  "description": "마이홈파킹 계정으로 방문차량 예약 목록과 입출차 기록을 HA에서 조회하는 애드온 (조회 전용 시험판)",
+  "description": "마이홈파킹 계정으로 방문차량을 HA에서 등록·취소·조회하는 애드온",
   "url": "https://github.com/chocomilks/wallpad_addons/tree/master/visit_parking",
-  "arch": ["amd64", "aarch64"],
+  "arch": [
+    "amd64",
+    "aarch64"
+  ],
   "startup": "application",
   "boot": "auto",
   "init": false,
-  "services": ["mqtt:need"],
+  "ingress": true,
+  "ingress_port": 8099,
+  "panel_icon": "mdi:car-clock",
+  "panel_title": "방문차량",
+  "panel_admin": false,
+  "backup_exclude": [
+    "session.json"
+  ],
+  "services": [
+    "mqtt:need"
+  ],
   "options": {
     "login_id": "",
     "password": "",
