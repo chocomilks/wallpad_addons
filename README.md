@@ -28,7 +28,7 @@
 
 ### Visit Parking 방문차량 (visit_parking)
 
- 마이홈파킹 계정으로 방문차량 예약 목록과 입출차 기록을 HA에서 조회하는 애드온입니다. (조회 전용 시험판)
+ 마이홈파킹 계정으로 방문차량을 HA에서 등록·취소·조회하는 애드온입니다. 사이드바 화면을 제공합니다.
  자세한 설정은 [visit_parking/README.md](visit_parking/README.md)를 참고하세요.
 
 ### Kocom Wallpad Controller with RS485 (kocomRS485)
