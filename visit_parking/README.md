@@ -24,7 +24,7 @@
 | `button.visit_parking_refresh` | 조회 |
 | `sensor.visit_parking_reservations` | 예약 건수 (최대 10건, 속성 `items`에 목록) |
 | `sensor.visit_parking_history` | 입출차 기록 건수 (최대 10건, 속성 `items`에 목록) |
-| `sensor.visit_parking_status` | 대기 / 조회 중 / 정상 / 오류 / 로그인 실패 / 설정 필요 |
+| `sensor.visit_parking_status` | 대기 / 조회 중 / 정상 / 일부 실패 / 오류 / 로그인 실패 / 설정 필요 |
 
 ## 개발
 ```sh

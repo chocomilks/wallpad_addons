@@ -45,6 +45,12 @@ class Fake(BaseHTTPRequestHandler):
         s.calls.append(("GET", self.path, dict(self.headers), None))
         if (s.mode != "notoken" and self.headers.get("Authorization") != f"Bearer {s.token}") or s.mode == "always401":
             return self._send(401, {"error_code": 1004})
+        q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+        want = {"/visit/reservation": {"hid": "H1", "page": "1", "size": "10", "sort": "1"},
+                "/visit/history": {"hid": "H1", "page": "1", "size": "10", "reg": "2", "accept": "2",
+                                   "regular": "2", "io_status": "0"}}[urlsplit(self.path).path]
+        if q != want or s.mode == urlsplit(self.path).path or s.mode == "bad":
+            return self._send(400, {"error_code": 1051, "message": "INVALID_PARAMETER"})
         if urlsplit(self.path).path == "/visit/reservation":
             return self._send(200, [{"ord_num": 7, "car_num": "00가0000", "visit_startdate": "2026-01-01 00:00:00",
                                      "visit_enddate": "2026-01-02 00:00:00", "memo": None, "uid": "secret"}])
@@ -75,6 +81,16 @@ class T(unittest.TestCase):
         self.assertEqual(parse_qs(urlsplit(g[1]).query)["hid"], ["H1"])
         h = {k.lower(): v for k, v in g[2].items()}
         self.assertEqual((h["x-api-key"], h["park_id"]), ("K", "p0001"))
+
+    def test_partial_failure(self):
+        self.s.mode = "/visit/history"
+        r = Client(self.o).fetch()
+        self.assertEqual(len(r["reservations"]), 1)
+        self.assertNotIn("history", r)
+        self.assertIn("입출차 기록: HTTP 400 / 1051", r["errors"][0])
+        self.s.mode = "bad"
+        with self.assertRaisesRegex(ApiError, "예약 목록.*입출차 기록"):
+            Client(self.o).fetch()
 
     def test_session_reused(self):
         c = Client(self.o)

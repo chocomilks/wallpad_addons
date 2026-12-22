@@ -150,12 +150,19 @@ class App:
             return self.set_health("오류", error=type(e).__name__)
         finally:
             save_json("session.json", self.api.session)
-        logged_in = r.pop("logged_in")
-        self.last = {"updated": datetime.now(TZ).isoformat(timespec="seconds"), **r}
+        logged_in, errors = r.pop("logged_in"), r.pop("errors")
+        # 못 받은 목록은 직전 값을 유지한다
+        self.last = {"reservations": [], "history": [], **(self.last or {}), **r,
+                     "updated": datetime.now(TZ).isoformat(timespec="seconds")}
         save_json("last.json", self.last)
         self.pub(STATE, self.last)
-        self.set_health("정상", new_login=logged_in)
-        log.info("조회 완료: 예약 %d건, 기록 %d건%s", len(r["reservations"]), len(r["history"]),
+        if errors:
+            log.warning("일부 조회 실패: %s", " / ".join(errors))
+            self.set_health("일부 실패", error=" / ".join(errors), new_login=logged_in)
+        else:
+            self.set_health("정상", new_login=logged_in)
+        log.info("조회 완료: 예약 %s건, 기록 %s건%s", len(r["reservations"]) if "reservations" in r else "?",
+                 len(r["history"]) if "history" in r else "?",
                  " (새로 로그인함)" if logged_in else "")
 
     async def run(self):

@@ -1,6 +1,6 @@
 {
   "name": "Visit Parking 방문차량",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "slug": "visit_parking",
   "description": "마이홈파킹 계정으로 방문차량 예약 목록과 입출차 기록을 HA에서 조회하는 애드온 (조회 전용 시험판)",
   "url": "https://github.com/chocomilks/wallpad_addons/tree/master/visit_parking",
