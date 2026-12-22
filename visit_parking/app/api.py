@@ -155,16 +155,18 @@ class Client:
     def _get_list(self, path: str, query: dict) -> list[dict]:
         r = self._call(self.session["endpoint"], "GET", path, query={"hid": self.session["hid"], **query})
         if not isinstance(r, list):
-            raise ApiError(f"{path} 응답이 목록이 아님")
+            got = ", ".join(sorted(r)) if isinstance(r, dict) else type(r).__name__
+            raise ApiError(f"응답이 목록이 아님 (받은 항목: {got})")
         return [x for x in r if isinstance(x, dict)]
 
     def reservations(self) -> list[dict]:
-        rows = self._get_list("/visit/reservation", {"page": 1, "size": PAGE_SIZE, "sort": "registration"})
+        rows = self._get_list("/visit/reservation", {"page": 1, "size": PAGE_SIZE, "sort": 1})  # 0=등록순, 1=입차일순 (앱 기본값)
         return [{"id": x.get("ord_num"), "car": x.get("car_num"), "start": x.get("visit_startdate"),
                  "end": x.get("visit_enddate"), "memo": x.get("memo")} for x in rows]
 
     def history(self) -> list[dict]:
-        rows = self._get_list("/visit/history", {"page": 1, "size": PAGE_SIZE})
+        rows = self._get_list("/visit/history", {
+            "page": 1, "size": PAGE_SIZE, "reg": 2, "accept": 2, "regular": 2, "io_status": 0})  # 2=전체
         return [{"car": x.get("car_number"), "in": x.get("visit_in_at"), "out": x.get("visit_out_at"),
                  "reason": x.get("visit_reason")} for x in rows]
 
@@ -175,12 +177,27 @@ class Client:
             self.login()
             fresh = True
         try:
-            return {"reservations": self.reservations(), "history": self.history(), "logged_in": fresh}
+            return {**self._both(), "logged_in": fresh}
         except SessionExpired:
             if fresh:
                 raise
         self.login()
-        return {"reservations": self.reservations(), "history": self.history(), "logged_in": True}
+        return {**self._both(), "logged_in": True}
+
+    def _both(self) -> dict:
+        """한쪽이 실패해도 다른 쪽 결과는 살린다. 둘 다 실패하면 오류."""
+        out, errors = {}, []
+        for key, name, fn in (("reservations", "예약 목록", self.reservations),
+                              ("history", "입출차 기록", self.history)):
+            try:
+                out[key] = fn()
+            except SessionExpired:
+                raise
+            except ApiError as e:
+                errors.append(f"{name}: {e}")
+        if not out:
+            raise ApiError(" / ".join(errors))
+        return {**out, "errors": errors}
 
 
 def _error_body(raw: bytes) -> tuple[int | None, str]:
