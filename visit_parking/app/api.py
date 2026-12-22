@@ -2,16 +2,20 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import urllib.error
 import urllib.parse
 import urllib.request
 
+log = logging.getLogger("visit_parking")
+
 APP_VERSION = "1.19.4"
 OTHER_DEVICE = 1004  # 401 + 이 코드 = 다른 기기에서 로그인됨
 PAGE_SIZE = 10
-# 세대번호 형태의 구형 아이디는 다른 서버·형식을 써서 지원하지 않는다
-_OLD_ID = re.compile(r"^p?\d{4}-\d{4}-\d{4}-\d")
+# 세대번호 형태의 구형 아이디 (단지-동-호-번호). 앱처럼 앞에 p 를 붙여서 쓴다
+_OLD_ID = re.compile(r"^p?(\d{4}-\d{4}-\d{4}-\d)$")
+OLD_HOST = "https://{park}.api.thehambiz.com"
 
 
 class ApiError(Exception):
@@ -22,6 +26,10 @@ class ApiError(Exception):
 
 class SessionExpired(ApiError):
     """로그인이 풀림 (다른 기기 로그인 포함)."""
+
+
+class Unreachable(ApiError):
+    """서버에 연결하지 못함."""
 
 
 class LoginFailed(ApiError):
@@ -40,9 +48,13 @@ _opener = urllib.request.build_opener(_NoRedirect)
 
 def check_options(o: dict) -> list[str]:
     bad = [k for k in ("login_id", "password", "api_key", "server") if not str(o.get(k) or "").strip()]
-    if _OLD_ID.match(str(o.get("login_id") or "")):
-        bad.append("login_id(세대번호 형태의 구형 아이디는 지원하지 않음)")
     return bad
+
+
+def old_id(login_id) -> str | None:
+    """구형 아이디면 p 를 붙인 형태로, 아니면 None."""
+    m = _OLD_ID.match(str(login_id or "").strip())
+    return "p" + m.group(1) if m else None
 
 
 def _http_url(u) -> str:
@@ -83,24 +95,56 @@ class Client:
             text = f"HTTP {e.code}" + (f" / {code}" if code is not None else "") + (f": {msg}" if msg else "")
             raise (SessionExpired if e.code == 401 else ApiError)(text, e.code, code) from None
         except (urllib.error.URLError, TimeoutError, OSError) as e:
-            raise ApiError(f"서버에 연결하지 못함: {getattr(e, 'reason', e)}") from None
+            raise Unreachable(f"서버에 연결하지 못함: {getattr(e, 'reason', e)}") from None
         try:
             return json.loads(raw)
         except ValueError:
             raise ApiError("서버 응답이 JSON이 아님") from None
 
-    def login(self) -> None:
-        self.session = {}
+    def _login_call(self, base: str, id_field: str, login_id: str) -> dict:
         try:
-            r = self._call(self.o["server"], "POST", "/user/login",
-                           body={"login_id": self.o["login_id"], "password": self.o["password"]})
+            r = self._call(base, "POST", "/user/login",
+                           body={id_field: login_id, "password": self.o["password"]})
         except ApiError as e:
             if 400 <= e.status < 500:
                 raise LoginFailed(str(e), e.status, e.code) from None
             raise
-        if not isinstance(r, dict) or not r.get("session_token") or not r.get("hid"):
+        # 구형 서버는 토큰을 주지 않을 수 있다
+        if not isinstance(r, dict) or not r.get("hid") or (id_field == "login_id" and not r.get("session_token")):
             raise ApiError("로그인 응답에 필요한 값이 없음 (받은 항목: "
                            + (", ".join(sorted(r)) if isinstance(r, dict) else type(r).__name__) + ")")
+        return r
+
+    def _migrated(self, uid: str) -> bool:
+        """구형 계정이 새 서버로 옮겨졌는지 (비밀번호는 보내지 않는다)."""
+        try:
+            self._call(self.o["server"], "POST", "/user/mig", body={"uid": uid})
+            return True
+        except Unreachable:
+            raise
+        except ApiError as e:
+            if e.status and e.status < 500:
+                return False
+            raise
+
+    def login(self) -> None:
+        self.session = {}
+        uid = old_id(self.o["login_id"])
+        if uid and not self._migrated(uid):
+            park = uid.split("-")[0]
+            base = OLD_HOST.format(park=park)
+            try:
+                r = self._login_call(base, "uid", uid)
+            except Unreachable:
+                log.info("단지별 구형 서버에 연결되지 않아 새 서버로 로그인합니다")
+            else:
+                self.session = {"login_id": self.o["login_id"], "server": self.o["server"],
+                                "token": str(r.get("session_token") or ""), "hid": str(r["hid"]),
+                                "park_id": "", "endpoint": base}
+                log.info("구형 서버로 로그인함")
+                return
+        r = self._login_call(self.o["server"], "login_id", uid or self.o["login_id"])
+        log.info("새 서버로 로그인함")
         self.session = {
             "login_id": self.o["login_id"], "server": self.o["server"],
             "token": str(r["session_token"]), "hid": str(r["hid"]),
@@ -127,7 +171,7 @@ class Client:
     def fetch(self) -> dict:
         """저장된 세션으로 먼저 조회하고, 풀렸을 때만 한 번 로그인한다."""
         fresh = False
-        if not self.session.get("token"):
+        if not self.session.get("hid"):
             self.login()
             fresh = True
         try:
