@@ -26,6 +26,11 @@
  월패드 앱은 애드온이 빌드해 망고 adb 경유로 자동 설치하며, 통화·방문자 화면이 항상 우선입니다.
  자세한 설정은 [wallpad_screen/README.md](wallpad_screen/README.md)를 참고하세요.
 
+### Visit Parking 방문차량 (visit_parking)
+
+ 마이홈파킹 계정으로 방문차량 예약 목록과 입출차 기록을 HA에서 조회하는 애드온입니다. (조회 전용 시험판)
+ 자세한 설정은 [visit_parking/README.md](visit_parking/README.md)를 참고하세요.
+
 ### Kocom Wallpad Controller with RS485 (kocomRS485)
 
  랜이님이 만든 코콤 월패드 파이썬 프로그램을 애드온으로 포팅한 것입니다.

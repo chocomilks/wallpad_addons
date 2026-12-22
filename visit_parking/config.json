@@ -1,0 +1,26 @@
+{
+  "name": "Visit Parking 방문차량",
+  "version": "0.1.0",
+  "slug": "visit_parking",
+  "description": "마이홈파킹 계정으로 방문차량 예약 목록과 입출차 기록을 HA에서 조회하는 애드온 (조회 전용 시험판)",
+  "url": "https://github.com/chocomilks/wallpad_addons/tree/master/visit_parking",
+  "arch": ["amd64", "aarch64"],
+  "startup": "application",
+  "boot": "auto",
+  "init": false,
+  "services": ["mqtt:need"],
+  "options": {
+    "login_id": "",
+    "password": "",
+    "api_key": "",
+    "server": "http://myhomeparkingv2.thehambiz.com:3000",
+    "log_level": "INFO"
+  },
+  "schema": {
+    "login_id": "str",
+    "password": "password",
+    "api_key": "password",
+    "server": "url",
+    "log_level": "list(DEBUG|INFO|WARNING)"
+  }
+}
