@@ -1,6 +1,6 @@
 {
   "name": "Heat Learner 학습형 난방 (관찰 전용)",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "slug": "heat_learner",
   "description": "방마다 데워지고 식는 특성을 배워서, 학습형으로 난방했다면 어땠을지 비교해 보여주는 애드온. 보일러에는 명령을 보내지 않음",
   "url": "https://github.com/chocomilks/wallpad_addons/tree/master/heat_learner",
