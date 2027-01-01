@@ -50,6 +50,12 @@ class Ha:
         for s in rows:
             t = s.get("last_updated") or s.get("last_changed")
             out.append((max(start, datetime.fromisoformat(t).timestamp()), s))
+        if not out:
+            # 오래 안 바뀐 값은 HA 기록에서 지워져 빈 목록이 온다. 그 전부터 그대로였으면 지금 값을 쓴다
+            now = self.state(entity)
+            t = datetime.fromisoformat(now["last_updated"]).timestamp()
+            if t < end:
+                out.append((max(start, t), now))
         return sorted(out, key=lambda x: x[0])
 
     def forecast(self, entity: str) -> list[tuple[float, float, float]]:

@@ -42,6 +42,16 @@ def test_only_one_door_to_ha():
     assert not any(re.search(r"set_temperature|turn_on|turn_off|set_value", s) for s in src.values())
 
 
+def test_history_of_unchanged_value(monkeypatch):
+    h = Ha("http://x", "x")
+    old = {"state": "24.0", "attributes": {}, "last_updated": "2026-12-19T23:39:57+00:00"}
+    monkeypatch.setattr(h, "_call", lambda m, p, *a, **k: [] if "history" in p else old)
+    t = 1797723597   # 위 시각
+    assert h.history("input_number.a", t + 1000, t + 2000) == [(t + 1000, old)]
+    assert h.history("input_number.a", t - 2000, t - 1000) == []
+    assert h.history("input_number.a", t - 100, t + 100) == [(t, old)]
+
+
 # ---------- 계산 ----------
 def test_bin_mean():
     v = bin_mean([(0, 1.0), (450, 3.0), (600, np.nan), (700, 5.0), (890, np.nan)], 0, 4)
@@ -144,6 +154,13 @@ def test_outage(ran):
     h.now += 6 * 3600
     e.tick(h.now)
     assert e.b.n > n and view(e)["rooms"][0]["temp"] is not None
+
+
+def test_old_format_is_rebuilt(tmp_path):
+    (tmp_path / "state.json").write_text('{"done": 5}')
+    (tmp_path / "bins.npz").write_bytes(b"xx")
+    e = Engine(None, OPTS, str(tmp_path))
+    assert e.done == 0 and e.b.t0 is None and (tmp_path / "bins.npz.old").exists()
 
 
 def test_broken_file(tmp_path):

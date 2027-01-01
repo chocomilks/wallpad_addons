@@ -21,6 +21,7 @@ log = logging.getLogger("heat_learner")
 BLOCK_S = STEP * planner.BLOCK
 HORIZ = (1, 3, 6, 12)
 OFF_BELOW = 16.0
+VERSION = 2
 # 목표온도에서 얼마까지 내려가도 되는지: 아침(5~9시) / 낮 / 밤(23~5시) / 모두 외출
 PROFILES = {"save": {"name": "절약형", "morning": -0.5, "day": -1.5, "night": -2.5, "away": -3.0},
             "even": {"name": "균형형", "morning": -0.3, "day": -1.0, "night": -1.5, "away": -2.5}}
@@ -43,8 +44,13 @@ class Engine:
         self.ha, self.o, self.data = ha, opts, data
         self.rooms = [r for r in opts.get("rooms", []) if r.get("climate")]
         self.lock = threading.RLock()
-        self.b = Bins(os.path.join(data, "bins.npz"))
         s = load_json(os.path.join(data, "state.json"), {})
+        if s and s.get("v") != VERSION:      # 저장 형식이나 읽는 방법이 바뀌면 HA 기록에서 다시 모은다
+            for f in ("state.json", "bins.npz"):
+                if os.path.exists(os.path.join(data, f)):
+                    os.replace(os.path.join(data, f), os.path.join(data, f + ".old"))
+            s = {}
+        self.b = Bins(os.path.join(data, "bins.npz"))
         self.params = {k: Params.from_dict(v) for k, v in s.get("params", {}).items()}
         self.fitted = s.get("fitted", 0)          # 마지막 학습 시각
         self.live_from = s.get("live_from")       # 실시간 관찰 시작 시각
@@ -365,7 +371,7 @@ class Engine:
     def save(self):
         with self.lock:
             self.b.save()
-            save_json(os.path.join(self.data, "state.json"), {
+            save_json(os.path.join(self.data, "state.json"), {"v": VERSION,
                 "params": {k: p.to_dict() for k, p in self.params.items()}, "fitted": self.fitted,
                 "live_from": self.live_from, "cf": self.cf, "pending": self.pending, "scores": self.scores,
                 "done": self.done, "fc": self.fc, "fc_at": self.fc_at, "loc": [self.lat, self.lon, self.tz]})
