@@ -31,6 +31,11 @@
  마이홈파킹 계정으로 방문차량을 HA에서 등록·취소·조회하는 애드온입니다. 사이드바 화면을 제공합니다.
  자세한 설정은 [visit_parking/README.md](visit_parking/README.md)를 참고하세요.
 
+### Heat Learner 학습형 난방 (heat_learner)
+
+ 방마다 데워지고 식는 특성을 기록에서 배워서, 학습형으로 난방했다면 온도와 난방 시간이 어땠을지 지금 난방과 비교해 보여주는 애드온입니다.
+ 관찰 전용이라 보일러에는 명령을 보내지 않습니다. 자세한 설정은 [heat_learner/README.md](heat_learner/README.md)를 참고하세요.
+
 ### Kocom Wallpad Controller with RS485 (kocomRS485)
 
  랜이님이 만든 코콤 월패드 파이썬 프로그램을 애드온으로 포팅한 것입니다.
