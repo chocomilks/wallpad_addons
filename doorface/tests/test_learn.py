@@ -324,3 +324,35 @@ def test_learning_failure_does_not_break_scan(app, monkeypatch):
     app.settings.update({"shadow": {"enabled": True}})      # 내려받기가 실패해도
     r = scan(app, [[face(A, .8, 10)]])
     assert r["result"] == "match" and r["opened"]
+
+
+def test_check_leaves_out_the_scan_itself_and_changes_nothing(app):
+    app.person("가", A)
+    pid = app.people.add("새분", "strict")["id"]
+    now = time.time()
+    names = []
+    for n, (off, ks) in enumerate([(7200, (10, 11, 12, 13)), (3600, (20, 21, 22, 23))]):
+        d = time.strftime("%Y%m%d-%H%M%S", time.localtime(now - off))
+        names.append(d)
+        os.makedirs(os.path.join(app.data_dir, "tuning", d))
+        for i, k in enumerate(ks, 1):
+            with open(os.path.join(app.data_dir, "tuning", d, f"{i:02d}.jpg"), "wb") as fh:
+                fh.write(app.engine.jpg([face(X, .8, k)]))
+        with open(app.events.path, "a") as f:
+            f.write(json.dumps({"ts": int(now - off) + 9, "duration": 9, "mode": "auto", "result": "no_match",
+                                "best": {"name": "가"}}) + "\n")
+    # 첫 스캔에서만 배움 → 첫 스캔은 비교할 것이 없어 못 알아보고, 둘째 스캔은 알아봐야 함
+    for k in (10, 11, 12, 13):
+        app.people.add_sample(pid, b"x", face(X, .8, k)["emb"], {"size": 90}, src="review", scan=names[0])
+    app.states["door"] = "off"
+    app.capturer = Cap([])
+
+    async def go():
+        assert app.learner.check() and not app.learner.check()
+        await app.learner._task
+    asyncio.run(go())
+    a, b = app.learner.checked["scans"]
+    assert a["left_out"] == 4 and a["face_only"] is None and a["label"] == "새분"
+    assert b["left_out"] == 0 and b["face_only"] == ["새분", 3] and b["with_phone"] == ["새분", 1]
+    assert app.capturer.opens == 0 and app.learner.review.count() == 0
+    assert len(app.people.get(pid)["samples"]) == 4 and len(app.learner.checked["pairs"]) == 2

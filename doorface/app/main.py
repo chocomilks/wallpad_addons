@@ -474,6 +474,17 @@ async def review_backfill():
     return {"started": S.learner.backfill(), "job": S.learner.job}
 
 
+@app.post("/api/check")
+async def check_start():
+    """등록 상태 점검 시작: 남아 있는 튜닝용 사진을 지금 등록 상태로 다시 판정 (문은 열지 않음)."""
+    return {"started": S.learner.check(), "job": S.learner.job}
+
+
+@app.get("/api/check")
+async def check_result():
+    return {"job": S.learner.job, "result": S.learner.checked}
+
+
 @app.get("/api/review/{iid}/{fn}")
 async def review_img(iid: str, fn: str):
     p = S.learner.review.path(iid, fn)

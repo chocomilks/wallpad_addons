@@ -165,7 +165,7 @@ class People(JsonFile):
             return True
 
     def add_sample(self, pid, jpg_bytes: bytes, emb: np.ndarray, q: dict, auto: bool = False,
-                   src: str | None = None):
+                   src: str | None = None, scan: str | None = None):
         with self.lock:
             p = self.get(pid)
             if not p:
@@ -179,6 +179,8 @@ class People(JsonFile):
                 s["auto"] = True
             if src:
                 s["src"] = src
+            if scan:
+                s["scan"] = scan        # 어느 스캔에서 배웠는지 (점검할 때 그 스캔 자신과는 비교하지 않으려고)
             p["samples"].append(s)
             self.save()
             self._cache = None
