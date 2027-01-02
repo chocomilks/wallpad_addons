@@ -345,6 +345,7 @@ class Learner:
         self.big = BigModel(app_state.data_dir, app_state._download, url)
         self.lock = asyncio.Lock()
         self.job = {"state": "idle", "done": 0, "total": 0, "found": 0}
+        self.checked = None         # 마지막 등록 상태 점검 결과
         self.big_note = None        # 큰 모델을 쉬게 한 이유 (설정 화면에 표시)
 
     async def _yield(self):
@@ -414,7 +415,7 @@ class Learner:
             if (E is not None and float((E @ e).max()) > 0.97) or any(float(x @ e) > 0.97 for x in embs):
                 dup += 1
                 continue
-            self.s.people.add_sample(pid, jpg, e, f["q"], src="review")
+            self.s.people.add_sample(pid, jpg, e, f["q"], src="review", scan=iid[:15])
             embs.append(e)
             added += 1
         if not added and not dup:
@@ -550,6 +551,105 @@ class Learner:
             self.job.update(state="error", detail=str(e))
         finally:
             self.big.close()
+
+    # ---- 등록 상태 점검: 남아 있는 지난 스캔을 지금 등록 사진·기준으로 다시 판정 (문은 열지 않음, 아무것도 저장·등록하지 않음) ----
+    def check(self) -> bool:
+        if self.job["state"] == "running" or self.s.engine is None:
+            return False
+        self.job = {"state": "running", "kind": "check", "done": 0, "total": 0, "found": 0}
+        self.checked = None
+        self._task = asyncio.create_task(self._check())
+        return True
+
+    def pairs(self) -> list:
+        """등록된 사람끼리 얼마나 닮았는지: [사람, 다른 사람, 가운데값, 최고]"""
+        persons, M, owner = self.s.people.gallery()
+        out = []
+        for a in range(len(persons)):
+            for b in range(len(persons)):
+                if a != b:
+                    top = (M[owner == a] @ M[owner == b].T).max(axis=1)
+                    out.append([persons[a]["name"], persons[b]["name"], round(float(np.median(top)), 3),
+                                round(float(top.max()), 3)])
+        return out
+
+    async def _check(self):
+        try:
+            async with self.lock:
+                m = self.s.settings.get()["match"]
+                root = os.path.join(self.s.data_dir, "tuning")
+                dirs = [d for d in (sorted(os.listdir(root)) if os.path.isdir(root) else [])
+                        if re.fullmatch(r"\d{8}-\d{6}", d)]
+                evs = [e for e in self.s.events.recent(500) if e.get("mode") == "auto"]
+                todo = []
+                for d in dirs:
+                    ev = min(evs, key=lambda e: abs(e["ts"] - e.get("duration", 0) - _ts(d)), default=None)
+                    if ev and abs(ev["ts"] - ev.get("duration", 0) - _ts(d)) < 6 \
+                            and ((ev.get("best") or {}).get("name") or ev.get("result") == "match"):
+                        todo.append((d, ev))
+                self.job["total"], rows = len(todo), []
+                for d, ev in todo:
+                    r = await self._check_one(os.path.join(root, d), d, ev, m)
+                    if r:
+                        rows.append(r)
+                    self.job["done"] += 1
+                self.checked = {"ts": time.time(), "pairs": await asyncio.to_thread(self.pairs), "scans": rows}
+                self.job["state"] = "done"
+        except Exception as e:  # noqa: BLE001
+            log.exception("등록 상태 점검 실패")
+            self.job.update(state="error", detail=str(e))
+
+    async def _check_one(self, path, d, ev, m):
+        from .scanner import _bump
+        seen = []
+        for fn in sorted(os.listdir(path)):
+            if not fn.endswith(".jpg"):
+                continue
+            await self._yield()
+            t1 = time.time()
+            img = await asyncio.to_thread(cv2.imread, os.path.join(path, fn))
+            if img is None:
+                continue
+            faces, dark = await asyncio.to_thread(find_faces, self.s.engine, img, m)
+            await asyncio.sleep(min(3.0, 2 * (time.time() - t1)))
+            if faces:
+                seen.append((int(fn[:-4]), faces, dark))
+        if not seen:
+            return None
+        persons, M, owner = self.s.people.gallery()
+        smp = [x for p in persons for x in p["samples"]]
+        ts = np.array([x.get("ts", 0) for x in smp])
+        F = np.array([f.embedding for _, fs, _ in seen for f in fs], np.float32)
+        same = (M @ F.T).max(axis=1) > 0.985        # 이 스캔에서 나온 바로 그 사진
+        t0 = _ts(d)
+        drop = same | ((ts >= t0 - 5) & (ts <= t0 + 90)) | np.array([x.get("scan") == d for x in smp], bool)
+        label = None
+        for k in np.flatnonzero(same):              # 같은 스캔에서 함께 배운 사진도 모두 뺌 (한 번에 지정한 묶음)
+            if smp[k].get("src") == "review":
+                drop |= np.array([x.get("src") == "review" for x in smp]) & (np.abs(ts - ts[k]) < 5) & (owner == owner[k])
+                label = persons[int(owner[k])]["name"]
+        Mk, ok = M[~drop], owner[~drop]
+        light, miss, strict = {}, {}, Votes(m["consec_strict"], m.get("strict_window", 8))
+        name = {p["id"]: p["name"] for p in persons}
+        who_l = who_s = None
+        rows, tight = [], 0
+        for i, faces, dark in seen:
+            js = [self.s.scanner._judge(f, persons, Mk, ok, m) for f in faces]
+            lo = [j["pid"] for j in js if j["pass_l"] and (not dark or j["sim"] >= m["thr_phone"] + m["dark_margin"])]
+            hi = [] if dark else [j["pid"] for j in js if j["pass_s"]]
+            fast = [j["pid"] for j in js if j["pass_l"] and j["qok_p"] and not dark and j["sim"] >= (m["fast_sim"] or 9)]
+            _bump(light, miss, lo, any(j["qok_l"] for j in js))
+            strict.add(hi)
+            for p in lo:
+                if who_l is None and (light.get(p, 0) >= m["consec_phone"] or p in fast):
+                    who_l = [name[p], i]
+            for p in hi:
+                if who_s is None and strict.get(p) >= strict.need:
+                    who_s = [name[p], i]
+            tight += any(j["qok_l"] and j["sim"] >= m["thr_phone"] and j["sim"] - j["second"] < m["min_margin"] for j in js)
+            rows.append([i, js[0]["name"], js[0]["sim"], js[0]["second"], js[0]["q"]["size"]])
+        return {"scan": d, "result": ev["result"], "was": ev.get("person"), "label": label, "left_out": int(drop.sum()),
+                "with_phone": who_l, "face_only": who_s, "tight": tight, "faces": rows}
 
     async def _replay(self, path, d, t0, ev, st, m):
         """저장된 프레임을 실사용과 같은 순서로 다시 판정 → 놓친 얼굴 모으기 + 큰 모델 채점 + 얼굴만 판정의 새/옛 방식 비교."""
