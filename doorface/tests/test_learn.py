@@ -285,7 +285,7 @@ def test_backfill_once_and_shadow_ignores_later_samples(app):
         with open(os.path.join(d, f"{i:02d}.jpg"), "wb") as fh:
             fh.write(app.engine.jpg(f))
     with open(app.events.path, "w") as f:
-        f.write(json.dumps({"ts": t0 + 9, "duration": 9, "mode": "auto", "result": "door_opened"}) + "\n")
+        f.write(json.dumps({"ts": t0 + 9, "duration": 9, "mode": "auto", "result": "door_opened", "best": {"name": "가"}}) + "\n")
     app.people.add_sample(pid, b"x", face(A, .6, 10)["emb"], {"size": 90})    # 그 스캔 뒤에 추가된 사진
     app.settings.update({"shadow": {"enabled": True}})
     app.learner.big.open = lambda: setattr(app.learner.big, "net", FakeNet())
@@ -295,7 +295,9 @@ def test_backfill_once_and_shadow_ignores_later_samples(app):
         assert not app.learner.backfill()       # 도는 중엔 또 시작 안 함
         await app.learner._task
     asyncio.run(go())
-    assert app.learner.job == {"state": "done", "done": 1, "total": 1, "found": 1}
+    j = app.learner.job
+    assert (j["state"], j["done"], j["total"], j["found"]) == ("done", 1, 1, 1)
+    assert j["compare"] == [[name, "door_opened", None, None, 7]]
     rec = app.learner.shadow.recent(5)[0]
     assert rec["old_i"] is None and rec["new_i"] == 7
     assert max(r[1] for r in rec["rows"]) < .61 and app.learner.big.net is None
@@ -303,6 +305,17 @@ def test_backfill_once_and_shadow_ignores_later_samples(app):
     app.learner.review.delete(app.learner.review.items()[0]["id"])
     asyncio.run(go())
     assert app.learner.review.count() == 0      # 지운 것은 다시 나오지 않음
+
+
+def test_big_model_stays_off_when_memory_is_low(app, monkeypatch):
+    import app.learn as L
+    monkeypatch.setattr(L, "free_mb", lambda: 400)
+    app.person("가", A)
+    app.states["ph"] = "on"
+    app.settings.update({"shadow": {"enabled": True}})
+    app.learner.big.open = lambda: pytest.fail("올리면 안 됨")
+    assert scan(app, [[face(A, .8, 10)]])["result"] == "match"
+    assert "쉬는 중" in app.learner.shadow_summary()["note"]
 
 
 def test_learning_failure_does_not_break_scan(app, monkeypatch):

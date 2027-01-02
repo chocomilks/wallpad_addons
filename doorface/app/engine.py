@@ -9,6 +9,8 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 
+ort.disable_telemetry_events()     # onnxruntime 사용 통계를 밖으로 보내지 않음
+
 # ArcFace 표준 5점 정렬 좌표 (112x112)
 ARCFACE_DST = np.array(
     [[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366],
