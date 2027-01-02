@@ -35,6 +35,7 @@ MIN_SIZE = 55          # 이보다 작은 얼굴(멀리 지나가는 사람, 잘
 SAME = 0.28            # 한 스캔 안에서 이 이상 비슷하면(묶음 평균과) 같은 사람으로 묶음
 SAME_NAME = 0.35       # 서로는 덜 비슷해도(옆모습 등) 같은 등록자와 둘 다 이 이상이면 같은 사람으로 묶음
 MAX_FACES = 10         # 한 묶음에 남길 얼굴 수
+BIG_FREE_MB = 900      # 여유 메모리가 이보다 적으면 큰 모델을 올리지 않음 (약 340MB 필요. 부족하면 HA 전체가 느려짐)
 REVIEW_MAX = 30        # 사람당 '지정해서 배운' 사진 최대(넘으면 오래된 것부터). 직접 등록한 사진은 건드리지 않음
 
 
@@ -53,6 +54,15 @@ class Votes:
 
     def values(self):
         return [self.get(p) for p in set().union(*self.h)] if self.h else []
+
+
+def free_mb() -> int | None:
+    """기기 전체의 여유 메모리(MB)."""
+    try:
+        with open("/proc/meminfo") as f:
+            return next(int(x.split()[1]) // 1024 for x in f if x.startswith("MemAvailable"))
+    except (OSError, StopIteration, ValueError):
+        return None
 
 
 def _ts(name: str) -> float:
@@ -335,6 +345,7 @@ class Learner:
         self.big = BigModel(app_state.data_dir, app_state._download, url)
         self.lock = asyncio.Lock()
         self.job = {"state": "idle", "done": 0, "total": 0, "found": 0}
+        self.big_note = None        # 큰 모델을 쉬게 한 이유 (설정 화면에 표시)
 
     async def _yield(self):
         """실제 스캔이 돌고 있으면 끝날 때까지 기다림 — 인식 속도에 영향 없게."""
@@ -438,12 +449,21 @@ class Learner:
         smp = [(k, x) for k, p in enumerate(persons) for x in p["samples"]]
         owner = np.array([k for k, _ in smp])
         M = np.array([x["emb"] for _, x in smp], np.float32)
+        if self.big.net is None:
+            mb = free_mb()
+            if mb is not None and mb < BIG_FREE_MB:
+                if not self.big_note:
+                    log.warning("큰 모델 관찰을 쉼: 여유 메모리 %dMB (%dMB 이상 필요)", mb, BIG_FREE_MB)
+                self.big_note = f"여유 메모리가 {mb}MB라 쉬는 중입니다 ({BIG_FREE_MB}MB 이상 필요)"
+                return
+            self.big_note = None
         await asyncio.to_thread(self.big.open)
         try:
             todo = [x for _, x in smp if x["id"] not in self.big.gal]
             for x in todo:
                 await self._yield()
                 im = await asyncio.to_thread(cv2.imread, os.path.join(self.s.people.dir, x["file"]))
+                await asyncio.sleep(0.3)        # 다른 애드온이 쓸 틈
                 self.big.gal[x["id"]] = (await asyncio.to_thread(self.big.embed, im) if im is not None
                                          else np.zeros(512, np.float32))
             if todo:
@@ -479,7 +499,7 @@ class Learner:
 
         def q(v, k, p):
             return round(float(np.percentile([a[k] for a in v], p)), 3)
-        return {"scans": len(rec), "ms": rec[0]["ms"] if rec else None,
+        return {"note": self.big_note, "scans": len(rec), "ms": rec[0]["ms"] if rec else None,
                 "people": {n: {"n": len(v), "small": [q(v, 0, 10), q(v, 0, 50)], "big": [q(v, 1, 10), q(v, 1, 50)]}
                            for n, v in ok.items()},
                 "others": {"n": len(no), "small": [q(no, 0, 50), q(no, 0, 100)],
@@ -489,7 +509,7 @@ class Learner:
     def backfill(self) -> bool:
         if self.job["state"] == "running" or self.s.engine is None:
             return False
-        self.job = {"state": "running", "done": 0, "total": 0, "found": 0}
+        self.job = {"state": "running", "done": 0, "total": 0, "found": 0, "compare": []}
         self._task = asyncio.create_task(self._backfill())
         return True
 
@@ -503,6 +523,7 @@ class Learner:
                 dirs = [d for d in (sorted(os.listdir(root)) if os.path.isdir(root) else [])
                         if re.fullmatch(r"\d{8}-\d{6}", d)]
                 when = [_ts(x) for x in seen]
+                shadow = (st.get("shadow") or {}).get("enabled")
                 evs = [e for e in self.s.events.recent(500) if e.get("mode") == "auto"]
                 todo = []
                 for d in dirs:
@@ -510,12 +531,15 @@ class Learner:
                     if any(abs(t0 - w) < 4 for w in when):      # 폴더 이름이 스캔 시작과 1~2초 다를 수 있음
                         continue
                     ev = min(evs, key=lambda e: abs(e["ts"] - e.get("duration", 0) - t0), default=None)
-                    if ev and abs(ev["ts"] - ev.get("duration", 0) - t0) < 6:
+                    if not ev or abs(ev["ts"] - ev.get("duration", 0) - t0) >= 6:
+                        continue
+                    # 볼 필요가 있는 것만: 얼굴이 보였는데 안 열린 스캔, 얼굴만으로 열린 스캔(새 판정 방식 비교)
+                    if (ev.get("result") in MISSED and ev.get("best", {}).get("name")) or ev.get("via") == "face" \
+                            or (shadow and ev.get("result") == "match"):
                         todo.append((d, t0, ev))
                 self.job["total"] = len(todo)
                 for d, t0, ev in todo:
-                    if ev.get("result") in MISSED + ("match",):
-                        await self._replay(os.path.join(root, d), d, t0, ev, st, m)
+                    await self._replay(os.path.join(root, d), d, t0, ev, st, m)
                     self.review.mark_seen([d])
                     self.job["done"] += 1
                 self.job["state"] = "done"
@@ -543,12 +567,14 @@ class Learner:
             if not fn.endswith(".jpg"):
                 continue
             await self._yield()
+            t1 = time.time()
             with open(os.path.join(path, fn), "rb") as f:
                 jpg = f.read()
             img = await asyncio.to_thread(cv2.imdecode, np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
             if img is None:
                 continue
             faces, dark = await asyncio.to_thread(find_faces, self.s.engine, img, m)
+            await asyncio.sleep(min(3.0, 2 * (time.time() - t1)))      # 셋 중 하나만 일하고 쉼 — HA가 느려지지 않게
             if not faces:
                 continue
             i = int(fn[:-4])
@@ -561,7 +587,7 @@ class Learner:
             if new_i is None and any(new.get(p) >= new.need for p in ps):
                 new_i = i
             entries += [entry(i, None, f, j, dark, jpg) for f, j in zip(faces, judged)]
-            await asyncio.sleep(0.02)
+        self.job["compare"].append([d, ev["result"], ev.get("via"), old_i, new_i])
         if not entries:
             return
         await asyncio.to_thread(undark, self.s.engine, entries)

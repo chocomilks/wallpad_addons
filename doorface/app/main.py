@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from . import ha
 from .capture import Capturer
 from .engine import Engine
-from .learn import Learner
+from .learn import Learner, free_mb
 from .mqttc import Mqtt
 from .scanner import Scanner
 from .snaps import Snaps
@@ -270,7 +270,7 @@ async def status():
     return {"model": S.pack, "model_state": S.model_state,
             "bench": S.engine.bench if S.engine else None, "mqtt": bool(S.mqtt and S.mqtt.connected),
             "pubkey": S.capturer.public_key(), "busy": S.scanner.busy, "people": len(S.people.data["people"]),
-            "samples": int(len(M)), "review": S.learner.review.count(), "settings": S.settings.get(), "last": S.last,
+            "samples": int(len(M)), "review": S.learner.review.count(), "free_mb": free_mb(), "settings": S.settings.get(), "last": S.last,
             "mock": bool(S.capturer.mock_dir)}
 
 

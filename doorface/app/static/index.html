@@ -193,7 +193,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;p
     <h2>배우기</h2>
     <label class="row"><input type="checkbox" id="sReview"> 놓친 얼굴 모으기 — 얼굴은 보였는데 안 열린 스캔의 얼굴을 '확인할 얼굴' 탭에 모음 (지정해야만 등록, HA 백업 제외)</label>
     <div class="row" style="margin-top:6px"><label class="f">보관(일)<input id="sRvDays" type="number" min="1" max="60" step="1" style="width:60px"></label></div>
-    <label class="row" style="margin-top:10px"><input type="checkbox" id="sShadow"> 큰 모델 관찰 — 스캔이 끝난 뒤 같은 얼굴을 큰 모델(buffalo_l)로도 채점해 점수만 기록 (판정에는 쓰지 않음, 처음 켤 때 약 280MB 내려받음)</label>
+    <label class="row" style="margin-top:10px"><input type="checkbox" id="sShadow"> 큰 모델 관찰 — 스캔이 끝난 뒤 같은 얼굴을 큰 모델(buffalo_l)로도 채점해 점수만 기록 (판정에는 쓰지 않음, 처음 켤 때 약 280MB 내려받음, 여유 메모리 900MB 이상일 때만 동작)</label>
     <div id="sShadowOut" style="margin-top:8px"></div>
   </div>
   <div class="card">
@@ -395,9 +395,9 @@ function reviewCard(it){const c=document.createElement('div');c.className='card'
   c.querySelector('.no').onclick=async()=>{if(!confirm('이 얼굴 사진을 지울까요?'))return;await api('review/'+it.id,{method:'DELETE'});loadReview();loadStatus()};
   return c}
 $('#rvBack').onclick=async()=>{const r=await api('review/backfill',{method:'POST'});showJob(r.job)};
-async function loadShadow(){const o=$('#sShadowOut');try{const r=await api('shadow');if(!r.scans){o.innerHTML='';return}
+async function loadShadow(){const o=$('#sShadowOut');try{const r=await api('shadow');const note=r.note?`<p class="warn" style="margin:0 0 6px">${esc(r.note)}</p>`:'';if(!r.scans){o.innerHTML=note;return}
   const row=(n,a)=>`<tr><td>${n}</td><td>${a.n}</td><td>${a.small[0]} / ${a.small[1]}</td><td>${a.big[0]} / ${a.big[1]}</td></tr>`;
-  o.innerHTML=`<table><thead><tr><th>스캔 ${r.scans}건</th><th>장수</th><th>지금 모델</th><th>큰 모델</th></tr></thead><tbody>${Object.entries(r.people).map(([n,a])=>row(esc(n)+' <span class="mut">낮은 10% / 가운데</span>',a)).join('')}${r.others?row('못 알아본 사람 <span class="mut">가운데 / 최고</span>',r.others):''}</tbody></table><p class="mut" style="margin:6px 0 0">가족 점수는 높고 못 알아본 사람 점수는 낮을수록 좋습니다. 큰 모델 계산 장당 ${r.ms}ms</p>`}catch(e){o.textContent=''}}
+  o.innerHTML=note+`<table><thead><tr><th>스캔 ${r.scans}건</th><th>장수</th><th>지금 모델</th><th>큰 모델</th></tr></thead><tbody>${Object.entries(r.people).map(([n,a])=>row(esc(n)+' <span class="mut">낮은 10% / 가운데</span>',a)).join('')}${r.others?row('못 알아본 사람 <span class="mut">가운데 / 최고</span>',r.others):''}</tbody></table><p class="mut" style="margin:6px 0 0">가족 점수는 높고 못 알아본 사람 점수는 낮을수록 좋습니다. 큰 모델 계산 장당 ${r.ms}ms</p>`}catch(e){o.textContent=''}}
 
 /* ---------- 기록 ---------- */
 async function loadLog(){const ev=await api('events');
