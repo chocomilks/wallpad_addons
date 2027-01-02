@@ -54,6 +54,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;p
 <nav id="nav">
   <button data-t="test" class="on">테스트</button>
   <button data-t="people">사람</button>
+  <button data-t="review">확인할 얼굴<span id="rvN"></span></button>
   <button data-t="enroll">등록 촬영</button>
   <button data-t="settings">설정</button>
   <button data-t="log">기록</button>
@@ -91,6 +92,16 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;p
     <p class="mut" style="margin:8px 0 0">사진은 <b>등록 촬영</b> 탭에서 도어카메라로 찍어 넣는 게 가장 정확합니다. 휴대폰 사진 업로드도 됩니다.</p>
   </div>
   <div id="pList"></div>
+</section>
+
+<!-- 놓친 얼굴 -->
+<section id="t-review" class="hide">
+  <div class="card">
+    <h2>확인할 얼굴</h2>
+    <p class="mut" style="margin:0 0 8px">얼굴은 보였는데 문이 안 열린 경우를 모아 둡니다. <b>누구인지 지정한 얼굴만</b> 배우고, 스스로 등록하지는 않습니다. 모르는 사람은 지우면 사진도 바로 사라집니다.</p>
+    <div class="row"><button class="btn" id="rvBack">지난 스캔 사진에서 찾기</button><span class="mut" id="rvJob"></span></div>
+  </div>
+  <div id="rvList"></div>
 </section>
 
 <!-- 등록 촬영 -->
@@ -179,8 +190,15 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;p
     <div class="row" style="margin-top:8px"><span class="mut" id="sSnapInfo"></span><button class="btn danger" id="sSnapClr">저장된 사진 모두 삭제</button></div>
   </div>
   <div class="card">
+    <h2>배우기</h2>
+    <label class="row"><input type="checkbox" id="sReview"> 놓친 얼굴 모으기 — 얼굴은 보였는데 안 열린 스캔의 얼굴을 '확인할 얼굴' 탭에 모음 (지정해야만 등록, HA 백업 제외)</label>
+    <div class="row" style="margin-top:6px"><label class="f">보관(일)<input id="sRvDays" type="number" min="1" max="60" step="1" style="width:60px"></label></div>
+    <label class="row" style="margin-top:10px"><input type="checkbox" id="sShadow"> 큰 모델 관찰 — 스캔이 끝난 뒤 같은 얼굴을 큰 모델(buffalo_l)로도 채점해 점수만 기록 (판정에는 쓰지 않음, 처음 켤 때 약 280MB 내려받음)</label>
+    <div id="sShadowOut" style="margin-top:8px"></div>
+  </div>
+  <div class="card">
     <h2>튜닝용 저장</h2>
-    <label class="row"><input type="checkbox" id="sTune"> 실제 스캔 프레임을 7일간 저장 (기준 맞추는 기간에만)</label>
+    <label class="row"><input type="checkbox" id="sTune"> 실제 스캔 프레임을 7일간 저장 (기준 맞추는 기간에만, 모르는 사람 사진도 포함, HA 백업 제외)</label>
     <label class="row" style="margin-top:6px"><input type="checkbox" id="sAb"> 화질 보정 비교 기록 — 판정은 원본 그대로, 스캔이 끝난 뒤 같은 얼굴을 줄무늬 제거·대비 보정한 점수만 따로 기록 (사진 없음, 인식 속도 영향 없음)</label>
     <div class="row" style="margin-top:8px"><span class="mut" id="sTuneInfo"></span><button class="btn danger" id="sTuneClr">저장분 모두 삭제</button></div>
   </div>
@@ -206,12 +224,13 @@ const RES={match:'인식 성공',no_match:'일치하는 사람 없음',no_face:'
 
 $$('#nav button').forEach(b=>b.onclick=()=>{tab=b.dataset.t;$$('#nav button').forEach(x=>x.classList.toggle('on',x===b));
   $$('main>section').forEach(s=>s.classList.toggle('hide',s.id!=='t-'+tab));
-  if(tab==='people')loadPeople();if(tab==='log')loadLog();if(tab==='settings')fillSettings();if(tab==='enroll')fillWho()});
+  if(tab==='people')loadPeople();if(tab==='log')loadLog();if(tab==='settings')fillSettings();if(tab==='enroll')fillWho();if(tab==='review')loadReview()});
 
 async function loadStatus(){try{ST=await api('status');
   const m=$('#cModel');m.textContent=ST.model_state+(ST.mock?' · 모의':'')+(ST.bench?` · 검출 ${ST.bench.det320}ms 인식 ${ST.bench.rec}ms`:'');m.className='chip '+(ST.model_state==='준비됨'?'ok':ST.model_state.includes('오류')?'bad':'warn');
   $('#cRetry').classList.toggle('hide',!ST.model_state.includes('오류'));
   const q=$('#cMqtt');q.textContent='MQTT '+(ST.mqtt?'연결':'끊김');q.className='chip '+(ST.mqtt?'ok':'bad');
+  $('#rvN').textContent=ST.review?` (${ST.review})`:'';
   $('#autoOpen').checked=ST.settings.door.auto_open;}catch(e){}}
 $('#cRetry').onclick=async()=>{await api('model/retry',{method:'POST'});loadStatus()};
 $('#autoOpen').onchange=async e=>{await api('settings',{method:'POST',body:{door:{auto_open:e.target.checked}}});loadStatus()};
@@ -244,7 +263,7 @@ function frameCard(f){const d=document.createElement('div');
   d.innerHTML=(f.thumb?`<img src="${f.thumb}">`:'')+`<div class="m">${m}</div>`;return d}
 function showRes(el,r){el.classList.remove('hide');const ok=r.result==='match';
   let t=`<span class="${ok?'ok':r.result==='error'?'bad':'warn'}">${RES[r.result]||r.result}</span>`;
-  if(ok)t+=` — ${esc(r.person)} (${r.sim}, 연속 ${r.streak}${r.via==='phone'?', 폰 확인':r.via==='face'?', 얼굴만':''})`+(r.mode==='test'?' <span class="mut">· 테스트라 문은 안 엶</span>':r.opened?' · 문 열림':r.open_error?` · <span class="bad">문 열기 실패: ${esc(r.open_error)}</span>`:' <span class="mut">· 자동 열기 꺼짐</span>');
+  if(ok)t+=` — ${esc(r.person)} (${r.sim}, 연속 ${r.streak}${r.via==='phone'?(r.late?`, 폰이 ${r.late}초 늦게 확인`:', 폰 확인'):r.via==='face'?', 얼굴만':''})`+(r.mode==='test'?' <span class="mut">· 테스트라 문은 안 엶</span>':r.opened?' · 문 열림':r.open_error?` · <span class="bad">문 열기 실패: ${esc(r.open_error)}</span>`:' <span class="mut">· 자동 열기 꺼짐</span>');
   else if(r.best&&r.best.name)t+=` <span class="mut">최고 ${esc(r.best.name)} ${r.best.sim}</span>`;
   if(r.detail)t+=` <span class="mut">${esc(r.detail)}</span>`;
   if(r.door_unknown)t+=' <span class="warn">· 문 센서 이상(얼굴+폰만 허용)</span>';
@@ -304,7 +323,7 @@ $('#pAdd').onclick=async()=>{const n=$('#pName').value.trim();if(!n)return;await
 
 /* ---------- 설정 ---------- */
 const MATCH=[['thr_phone','얼굴+폰: 유사도 기준',.3,.8,.01],['consec_phone','얼굴+폰: 연속 일치 프레임',1,6,1],
-  ['thr_strict','얼굴 단독: 유사도 기준',.4,.9,.01],['consec_strict','얼굴 단독: 연속 일치 프레임',1,10,1],
+  ['thr_strict','얼굴 단독: 유사도 기준',.4,.9,.01],['consec_strict','얼굴 단독: 통과해야 할 장수',1,10,1],['strict_window','얼굴 단독: 최근 몇 장 안에서 셀지',1,20,1],
   ['min_margin','1등-2등 사람 최소 차이',0,.3,.01],['min_face','얼굴 최소 크기(px)',40,200,5],
   ['min_face_phone','얼굴+폰: 최소 크기(px, 걸어오는 중 먼 얼굴)',40,200,5],['fast_sim','얼굴+폰: 1장 통과 유사도 (0=끔)',0,.9,.01],
   ['max_yaw','정면도 한계(좌우, 0=정면)',.1,.8,.01],['max_pitch','정면도 한계(상하)',.1,.8,.01],
@@ -319,11 +338,13 @@ async function fillSettings(){await loadStatus();const s=ST.settings;
   $('#sHost').value=s.mango.host;$('#sPort').value=s.mango.port;$('#sUser').value=s.mango.user;$('#sKey').textContent=ST.pubkey;
   sliders($('#sMatch'),MATCH,s.match,'match');sliders($('#sCap'),CAP,s.capture,'capture');
   $('#sHang').checked=s.capture.hangup!==false;$('#sPersist').checked=s.capture.persistent!==false;$('#sScript').value=s.door.script;$('#sDoor').value=s.door.sensor||'';$('#sCool').value=s.door.cooldown??180;$('#sUnk').value=s.door.on_unknown||'skip';$('#sWpOpen').checked=!!s.door.wallpad_open;$('#sBurst').value=s.door.open_burst??'0,0.3,0.8';$('#sScrAt').value=s.door.script_at??2;$('#sRetryAt').value=s.door.retry_at??'4,6,8';$('#sGiveUp').value=s.door.give_up??10;$('#sEnrich').checked=!!s.match.auto_enrich;$('#sDark').checked=s.match.dark_retry!==false;$('#sTune').checked=s.tuning_save;$('#sAb').checked=!!s.ab_enhance;
+  $('#sReview').checked=!!(s.review||{}).enabled;$('#sRvDays').value=(s.review||{}).days??14;$('#sShadow').checked=!!(s.shadow||{}).enabled;loadShadow();
   const sn=s.snap||{};$('#sSnap').checked=!!sn.enabled;$('#sSnapDays').value=sn.days??7;$('#sSnapMb').value=sn.max_mb??200;$('#sSnapChg').value=sn.change??8;
   api('snaps').then(sm=>$('#sSnapInfo').textContent=`저장된 스캔 ${sm.count}건 · ${sm.mb}MB`).catch(()=>$('#sSnapInfo').textContent='');
   const t=await api('tuning');$('#sTuneInfo').textContent=`저장된 스캔 ${t.sessions}건`}
 $('#sSave').onclick=async()=>{const p={mango:{host:$('#sHost').value.trim(),port:+$('#sPort').value||22,user:$('#sUser').value.trim()||'root'},
   match:{},capture:{},door:{script:$('#sScript').value.trim(),sensor:$('#sDoor').value.trim(),cooldown:+$('#sCool').value||0,on_unknown:$('#sUnk').value,wallpad_open:$('#sWpOpen').checked,open_burst:$('#sBurst').value,script_at:+$('#sScrAt').value||2,retry_at:$('#sRetryAt').value,give_up:+$('#sGiveUp').value||10},tuning_save:$('#sTune').checked,ab_enhance:$('#sAb').checked,
+  review:{enabled:$('#sReview').checked,days:Math.min(60,Math.max(1,+$('#sRvDays').value||14))},shadow:{enabled:$('#sShadow').checked},
   snap:{enabled:$('#sSnap').checked,days:Math.min(30,Math.max(1,+$('#sSnapDays').value||7)),max_mb:Math.min(2000,Math.max(20,+$('#sSnapMb').value||200)),change:+$('#sSnapChg').value||8}};
   $$('#t-settings input[type=range]').forEach(i=>p[i.dataset.g][i.dataset.k]=+i.value);
   p.match.auto_enrich=$('#sEnrich').checked;p.match.dark_retry=$('#sDark').checked;
@@ -336,6 +357,47 @@ $('#sWpTest').onclick=async()=>{if(!confirm('실제로 현관문이 열립니다
 $('#sCopy').onclick=()=>navigator.clipboard.writeText($('#sKey').textContent).then(()=>alert('복사됨'));
 $('#sSnapClr').onclick=async()=>{if(confirm('저장된 문 앞 사진을 모두 지울까요?')){await api('snaps/clear',{method:'POST'});fillSettings()}};
 $('#sTuneClr').onclick=async()=>{if(confirm('튜닝용으로 저장된 프레임을 모두 지울까요?')){await api('tuning/clear',{method:'POST'});fillSettings()}};
+
+/* ---------- 놓친 얼굴 ---------- */
+const POL='<option value="strict">얼굴 단독 (엄격)</option><option value="adaptive">폰 있으면 완화 (없으면 엄격)</option><option value="phone">얼굴 + 폰 근접 (폰 필수)</option>';
+let rvTimer=null;
+async function loadReview(){const r=await api('review');PEOPLE=await api('people');showJob(r.job);
+  const box=$('#rvList');box.innerHTML='';
+  if(!r.items.length)box.innerHTML=`<div class="card mut">${r.enabled?'확인할 얼굴이 없습니다.':'모으기가 꺼져 있습니다. 설정 탭의 배우기에서 켤 수 있습니다.'}</div>`;
+  r.items.forEach(it=>box.appendChild(reviewCard(it)));$('#rvN').textContent=r.items.length?` (${r.items.length})`:''}
+function showJob(j){const b=$('#rvBack'),run=j.state==='running';b.disabled=run;
+  $('#rvJob').textContent=run?`찾는 중 ${j.done}/${j.total||'?'} · ${j.found}명`:j.state==='done'?`지난 스캔 ${j.total}건 확인, ${j.found}명 찾음`:j.state==='error'?'오류: '+(j.detail||''):'';
+  clearTimeout(rvTimer);if(run&&tab==='review')rvTimer=setTimeout(async()=>{const r=await api('review');showJob(r.job);if(r.job.state!=='running')loadReview()},2000)}
+function hint(it){if(it.phones&&it.phones.length)return `그때 폰이 문 앞에 있던 사람: <b>${it.phones.map(esc).join(', ')}</b>`;
+  return it.near.sim>=.35?`등록된 사람 중 가장 비슷: ${esc(it.near.name)} ${it.near.sim} <span class="mut">(다른 사람일 수 있음)</span>`:'등록된 사람과 비슷하지 않음'}
+function reviewCard(it){const c=document.createElement('div');c.className='card';const gs=it.faces.filter(f=>f.good).length;
+  c.innerHTML=`<div class="row" style="align-items:flex-start;gap:12px"><img src="api/review/${it.id}/scene.jpg" style="width:240px;max-width:100%;border-radius:8px">
+    <div style="flex:1;min-width:220px"><b>${new Date(it.ts*1000).toLocaleString('ko-KR',{month:'long',day:'numeric',weekday:'short',hour:'numeric',minute:'2-digit'})}</b>
+    <div class="mut">${it.result==='door_opened'?'스캔 중에 문이 다른 방법으로 열림':RES[it.result]||esc(it.result)} · 얼굴 ${it.frames}장</div><div style="margin-top:4px">${hint(it)}</div></div></div>
+    <p class="mut" style="margin:10px 0 0">배울 얼굴 (누르면 선택/해제)</p>
+    <div class="faces">${it.faces.map(f=>`<div><img src="api/review/${it.id}/f${f.n}.jpg" data-n="${f.n}" title="${f.q.size}px · 정면 ${f.q.yaw}" style="cursor:pointer"></div>`).join('')}</div>
+    <div class="row" style="margin-top:12px"><select class="who"><option value="">누구인가요?</option>${PEOPLE.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('')}<option value="__new">+ 새 사람</option></select>
+      <input class="nn hide" placeholder="새 사람 이름" style="width:130px"><select class="np hide">${POL}</select>
+      <button class="btn pri ok1">이 사람으로 배우기</button><span class="sp"></span><button class="btn danger no">모르는 사람 (삭제)</button></div>`;
+  const imgs=[...c.querySelectorAll('.faces img')],on=new Set(it.faces.filter(f=>f.good||!gs).map(f=>f.n));
+  const draw=()=>imgs.forEach(i=>{const s=on.has(+i.dataset.n);i.style.outline=s?'3px solid var(--acc)':'none';i.style.opacity=s?1:.45});draw();
+  imgs.forEach(i=>i.onclick=()=>{const n=+i.dataset.n;on.has(n)?on.delete(n):on.add(n);draw()});
+  const who=c.querySelector('.who'),nn=c.querySelector('.nn'),np=c.querySelector('.np');
+  who.onchange=()=>[nn,np].forEach(x=>x.classList.toggle('hide',who.value!=='__new'));
+  c.querySelector('.ok1').onclick=async e=>{if(!who.value)return alert('누구인지 골라 주세요');if(!on.size)return alert('배울 얼굴을 선택하세요');
+    let pid=who.value,p=PEOPLE.find(x=>x.id===pid);const name=p?p.name:nn.value.trim(),pol=p?p.policy:np.value;if(!name)return alert('이름을 입력하세요');
+    if(!confirm(`${name} 님으로 얼굴 ${on.size}장을 배울까요?`+(p?'':pol==='phone'?'\n\n새로 추가한 뒤 사람 탭에서 폰을 지정해야 열립니다.':'\n\n앞으로 폰 없이 얼굴만으로 문이 열립니다.')))return;
+    e.target.disabled=true;
+    try{if(!p)pid=(await api('people',{method:'POST',body:{name,policy:pol}})).id,PEOPLE.push({id:pid,name,policy:pol}),who.add(new Option(name,pid),who.options.length-1),who.value=pid,who.onchange(),p=true;
+      const r=await api(`review/${it.id}/assign`,{method:'POST',body:{person_id:pid,faces:[...on]}});
+      alert(`${name} 님 얼굴 ${r.added}장을 배웠습니다`+(r.dup?` (이미 있는 것과 같은 ${r.dup}장 제외)`:'')+(r.near&&r.near.sim>=.4?`\n\n${r.near.name} 님과 꽤 닮게 나옵니다(${r.near.sim}). 두 분의 인식이 느려지는지 지켜봐 주세요.`:''));
+      loadReview();loadStatus()}catch(er){alert(er.message);e.target.disabled=false}};
+  c.querySelector('.no').onclick=async()=>{if(!confirm('이 얼굴 사진을 지울까요?'))return;await api('review/'+it.id,{method:'DELETE'});loadReview();loadStatus()};
+  return c}
+$('#rvBack').onclick=async()=>{const r=await api('review/backfill',{method:'POST'});showJob(r.job)};
+async function loadShadow(){const o=$('#sShadowOut');try{const r=await api('shadow');if(!r.scans){o.innerHTML='';return}
+  const row=(n,a)=>`<tr><td>${n}</td><td>${a.n}</td><td>${a.small[0]} / ${a.small[1]}</td><td>${a.big[0]} / ${a.big[1]}</td></tr>`;
+  o.innerHTML=`<table><thead><tr><th>스캔 ${r.scans}건</th><th>장수</th><th>지금 모델</th><th>큰 모델</th></tr></thead><tbody>${Object.entries(r.people).map(([n,a])=>row(esc(n)+' <span class="mut">낮은 10% / 가운데</span>',a)).join('')}${r.others?row('못 알아본 사람 <span class="mut">가운데 / 최고</span>',r.others):''}</tbody></table><p class="mut" style="margin:6px 0 0">가족 점수는 높고 못 알아본 사람 점수는 낮을수록 좋습니다. 큰 모델 계산 장당 ${r.ms}ms</p>`}catch(e){o.textContent=''}}
 
 /* ---------- 기록 ---------- */
 async function loadLog(){const ev=await api('events');
