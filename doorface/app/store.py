@@ -24,10 +24,11 @@ DEFAULT_SETTINGS = {
         "consec_phone": 2,
         "thr_strict": 0.62,     # 얼굴 단독(엄격) 정책
         "consec_strict": 4,
+        "strict_window": 8,     # 얼굴 단독: 얼굴이 있는 최근 이 장수 안에서 consec_strict장 통과하면 일치 (연속이 아니어도 됨)
         "min_margin": 0.08,     # 1등-2등 사람 유사도 차이
         "min_face": 70,         # 얼굴 최소 크기(px)
         "min_face_phone": 60,   # 폰이 확인되는 경로(얼굴+폰)에서만 허용하는 최소 크기 — 걸어오는 중 먼 얼굴도 판정
-        "fast_sim": 0.60,       # 폰 확인 + 이 유사도 이상이면 1장으로 통과 (0 = 끔)
+        "fast_sim": 0.55,       # 폰 확인 + 이 유사도 이상이면 1장으로 통과 (0 = 끔)
         "max_yaw": 0.35,        # 정면도 한계(0=정면)
         "max_pitch": 0.35,
         "det_size": 320,
@@ -52,6 +53,10 @@ DEFAULT_SETTINGS = {
     # 문 앞 사진 저장(보안): 실제 스캔에서 얼굴이 잡혔거나 화면이 크게 바뀐 경우만 최대 3장. HA 백업에서는 빠짐
     "snap": {"enabled": False, "days": 7, "max_mb": 200,
              "change": 8},   # 화면 변화 기준(축소 흑백 평균 차이, 0~255). 얼굴이 없을 때 이 이상이면 저장
+    # 놓친 얼굴 모으기: 얼굴은 보였는데 안 열린 스캔의 얼굴을 모아 두고, 사용자가 누구인지 지정하면 등록. HA 백업에서는 빠짐
+    "review": {"enabled": False, "days": 14, "max": 60},
+    # 큰 모델 관찰: 스캔 뒤 같은 얼굴을 buffalo_l 로도 채점해 점수만 남김 (판정에는 쓰지 않음)
+    "shadow": {"enabled": False},
     "ab_enhance": False,    # 화질 보정 비교 기록: 판정은 원본, 보정본 점수는 스캔 뒤 따로 계산해 ab.jsonl 에만 남김(사진 없음)
 }
 
@@ -159,7 +164,8 @@ class People(JsonFile):
             self._cache = None
             return True
 
-    def add_sample(self, pid, jpg_bytes: bytes, emb: np.ndarray, q: dict, auto: bool = False):
+    def add_sample(self, pid, jpg_bytes: bytes, emb: np.ndarray, q: dict, auto: bool = False,
+                   src: str | None = None):
         with self.lock:
             p = self.get(pid)
             if not p:
@@ -171,6 +177,8 @@ class People(JsonFile):
             s = {"id": sid, "file": fn, "q": q, "emb": [round(float(x), 6) for x in emb], "ts": time.time()}
             if auto:
                 s["auto"] = True
+            if src:
+                s["src"] = src
             p["samples"].append(s)
             self.save()
             self._cache = None
@@ -195,11 +203,18 @@ class People(JsonFile):
 
     def prune_auto(self, pid, keep: int) -> int:
         """자동 추가 사진이 keep장을 넘으면 오래된 것부터 지움. 지운 수."""
+        return self._prune(pid, keep, lambda x: x.get("auto"))
+
+    def prune_src(self, pid, src: str, keep: int) -> int:
+        """'놓친 얼굴'에서 지정해 넣은 사진(src)이 keep장을 넘으면 오래된 것부터 지움."""
+        return self._prune(pid, keep, lambda x: x.get("src") == src)
+
+    def _prune(self, pid, keep: int, sel) -> int:
         with self.lock:
             p = self.get(pid)
             if not p:
                 return 0
-            autos = sorted((x for x in p["samples"] if x.get("auto")), key=lambda x: x.get("ts", 0))
+            autos = sorted((x for x in p["samples"] if sel(x)), key=lambda x: x.get("ts", 0))
             drop = autos[:max(0, len(autos) - int(keep))]
             for x in drop:
                 try:

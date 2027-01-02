@@ -16,6 +16,7 @@ import numpy as np
 
 from . import ha, snaps
 from .engine import align, clahe, dark_boost, deinterlace, light_stats
+from .learn import Votes, entry
 from .store import Events
 
 log = logging.getLogger("doorface.scan")
@@ -117,6 +118,8 @@ class Scanner:
             self._ab = []         # 화질 보정 비교용 얼굴 (메모리에만, 스캔 뒤 점수만 계산)
             self._light = {"frames": [], "faces": [], "blown": [], "retry": 0, "retry_found": 0, "retry_pass": 0,
                            "big": 0, "big_found": 0}
+            self._col = []        # 스캔에서 본 얼굴들 (놓친 얼굴 모으기·큰 모델 관찰용, 메모리에만)
+            self._near = set()    # 스캔 중 폰이 확인된 사람 이름
             self._dec_i = 0       # 판정이 난 프레임 번호
             self._snap = None     # 문 앞 사진 저장 후보 (켰을 때, 실제 스캔만, 메모리에만)
             st = self.s.settings.get()
@@ -199,6 +202,10 @@ class Scanner:
                 meta = {k: result.get(k) for k in ("result", "person", "sim", "opened", "trigger", "chg")}
                 meta["ts"] = sess["started"]
                 asyncio.create_task(self._snap_save(result["snap"]["id"], snap_picks, meta))
+            if ev and mode == "auto" and self._col and (st["review"]["enabled"] or st["shadow"]["enabled"]):
+                sid = time.strftime("%Y%m%d-%H%M%S", time.localtime(sess["started"])) + "-" + sess["id"]
+                asyncio.create_task(self.s.learner.after_scan(sid, sess["started"], dict(result), self._col,
+                                                              sorted(self._near), st))
             if ev and self._ab:
                 asyncio.create_task(self._ab_eval(ev, self._ab))
             if (mode == "auto" and result.get("result") == "match" and result.get("opened")
@@ -286,16 +293,35 @@ class Scanner:
         # 사람별 연속 일치 횟수 — 가벼운 기준(얼굴+폰용)과 엄격 기준(얼굴 단독용)을 따로 셈
         streak: dict[str, int] = {}     # 가벼운 기준 (thr_phone)
         miss: dict[str, int] = {}       # 연속 불일치 프레임 (1번까지 허용)
-        streak_s: dict[str, int] = {}   # 엄격 기준 (thr_strict)
+        streak_s = Votes(m["consec_strict"], m.get("strict_window", 8))   # 엄격 기준: 최근 N장 중 통과한 장수
+        waiting: dict[str, dict] = {}   # 얼굴은 폰 경로 기준을 채웠는데 폰이 아직 안 잡힌 사람
+        waited_at = 0.0
         phone_cache: dict[str, tuple[bool, float]] = {}   # 표시등용 폰 확인 캐시 {pid: (ok, 확인 시각)}
         led_last = (0, 1)
-        miss_s: dict[str, int] = {}
         best_seen = {"name": None, "sim": 0.0}
         phone_missing = None
         decision = None
         idx = 0
         faces_max = 0
         det_size = m.get("det_size", 320)
+        learning = mode == "auto" and (st["review"]["enabled"] or st["shadow"]["enabled"])
+
+        async def late_phone():
+            """얼굴이 먼저 통과한 사람의 폰이 같은 스캔 안에서 뒤늦게 잡혔으면 그 얼굴로 일치."""
+            for pid, w in sorted(waiting.items(), key=lambda kv: -kv[1]["sim"]):
+                ok, _ = await self._phone_ok(w["person"])
+                if not ok:
+                    continue
+                self._near.add(w["person"]["name"])
+                self._dec_i = w["i"]
+                if self._snap is not None:
+                    self._snap.mark_decision(w["i"], w["t"], w["jpg"])
+                return {"result": "match", "person": w["person"]["name"], "person_id": pid,
+                        "policy": w["person"].get("policy") or "phone", "via": "phone", "sim": w["sim"],
+                        "streak": w["streak"], "faces_max": faces_max, "fast": w["fast"],
+                        "late": round(time.time() - t0 - w["t"], 1)}   # 얼굴 통과 뒤 폰이 잡힐 때까지(초)
+            return None
+
         try:
             while True:
                 item = await q.get()
@@ -311,6 +337,12 @@ class Scanner:
                 elif mode != "enroll" and stats["first_at"] is not None and \
                         now_t - stats["first_at"] > cap["window_sec"]:
                     break
+                if waiting and time.time() - waited_at >= 0.4:
+                    waited_at = time.time()
+                    got = await late_phone()
+                    if got:
+                        decision = got
+                        break
                 jpg = item["jpg"]
                 idx += 1
                 img = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
@@ -427,7 +459,10 @@ class Scanner:
                         passing_s[j["pid"]] = j
                     if j["sim"] > best_seen["sim"] and j["name"]:
                         best_seen = {"name": j["name"], "sim": j["sim"]}
-                any_qok = any(j["qok"] for j in judged)
+                if learning:
+                    for f, j in zip(faces, judged):
+                        if len(self._col) < 80:
+                            self._col.append(entry(idx, fr["t"], f, j, dark, jpg))
                 if mode != "enroll":
                     self._scores.append([judged[0]["sim"], judged[0]["q"]["size"], judged[0]["name"],
                                          *_nose_ratio(faces[0].kps)])
@@ -443,7 +478,7 @@ class Scanner:
                                          "aligned": faces[0].aligned,
                                          "di": align(deinterlace(img), faces[0].kps)})
                 _bump(streak, miss, passing, any(j["qok_l"] for j in judged))
-                _bump(streak_s, miss_s, passing_s, any_qok)
+                streak_s.add(passing_s)
 
                 j0 = judged[0]   # 가장 큰 얼굴 (화면 표시 호환용)
                 fr.update({"q": j0["q"], "quality_ok": j0["qok"], "best": j0["name"], "sim": j0["sim"],
@@ -500,8 +535,14 @@ class Scanner:
                         fr["phone"] = detail
                         if ok:
                             via = "phone"
-                        elif not face_ready:
-                            phone_missing = {"person": p["name"], "detail": detail}
+                            self._near.add(p["name"])
+                        else:
+                            if pid not in waiting or j["sim"] > waiting[pid]["sim"]:
+                                waiting[pid] = {"person": p, "sim": j["sim"], "i": idx, "t": fr["t"], "jpg": jpg,
+                                                "streak": streak.get(pid, 0), "fast": bool(fast)}
+                            waited_at = time.time()
+                            if not face_ready:
+                                phone_missing = {"person": p["name"], "detail": detail}
                     if via is None and face_ready:
                         if self._phone_only:
                             fr["phone"] = "문 센서 이상 — 얼굴만으로는 열지 않음"
@@ -520,6 +561,8 @@ class Scanner:
                     break
                 if decision:
                     break
+            if waiting and not self._cancel and not door["opened"] and (decision or {}).get("result") != "match":
+                decision = await late_phone() or decision     # 창이 끝나는 순간 한 번 더
         finally:
             prod.cancel()
             if watch:
@@ -697,7 +740,10 @@ class Scanner:
             while self.lock.locked():
                 await asyncio.sleep(1)
             persons, M, owner = self.s.people.gallery()
-            if not len(M):
+            # 이 스캔에서 방금 자동 추가된 사진과 비교하면 같은 사진끼리라 점수가 부풀음 → 스캔 시작 전 사진만
+            t0 = ev["ts"] - float(ev.get("duration") or 0)
+            old = np.array([smp.get("ts", 0) < t0 for p in persons for smp in p["samples"]], bool)
+            if not len(M) or not old.any():
                 return
             # 대비 보정 갤러리: 저장된 정렬 얼굴에 같은 보정을 해서 임베딩 (샘플별 캐시)
             if getattr(self, "_gcl_eng", None) is not self.s.engine:   # 모델이 바뀌면 예전 임베딩은 못 씀
@@ -732,7 +778,9 @@ class Scanner:
                     continue
                 e = await asyncio.to_thread(lambda it=it: self.s.engine.embed_crops(
                     [it["di"], clahe(it["aligned"]), clahe(it["di"])]))
-                sel = owner == k
+                sel = (owner == k) & old
+                if not sel.any():
+                    continue
                 out.append([it["sim"], round(float((M[sel] @ e[0]).max()), 3),
                             round(float((Mcl[sel] @ e[1]).max()), 3), round(float((Mcl[sel] @ e[2]).max()), 3),
                             it["size"], it["name"]])

@@ -29,10 +29,12 @@ class Face:
         return int(min(self.bbox[2] - self.bbox[0], self.bbox[3] - self.bbox[1]))
 
 
-def _session(path: str) -> ort.InferenceSession:
+def _session(path: str, threads: int = 0) -> ort.InferenceSession:
     so = ort.SessionOptions()
-    so.intra_op_num_threads = max(1, os.cpu_count() or 2)
+    so.intra_op_num_threads = threads or max(1, os.cpu_count() or 2)
     so.log_severity_level = 3
+    if threads:     # 가끔만 쓰는 관찰용 모델: 다 쓴 메모리를 붙잡고 있지 않게
+        so.enable_cpu_mem_arena = False
     return ort.InferenceSession(path, so, providers=["CPUExecutionProvider"])
 
 
@@ -103,8 +105,8 @@ class SCRFD:
 
 
 class ArcFace:
-    def __init__(self, path: str):
-        self.sess = _session(path)
+    def __init__(self, path: str, threads: int = 0):
+        self.sess = _session(path, threads)
         self.input_name = self.sess.get_inputs()[0].name
 
     def embed(self, aligned_bgr: list[np.ndarray]) -> np.ndarray:

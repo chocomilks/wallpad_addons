@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from . import ha
 from .capture import Capturer
 from .engine import Engine
+from .learn import Learner
 from .mqttc import Mqtt
 from .scanner import Scanner
 from .snaps import Snaps
@@ -63,6 +64,7 @@ class State:
         self.model_state = "대기"
         self.mqtt: Mqtt | None = None
         self.scanner = Scanner(self)
+        self.learner = Learner(self, URL.format("buffalo_l"))
         self.last = None
 
     # ---- 모델 ----
@@ -176,6 +178,11 @@ class State:
         if self.mqtt:
             self.mqtt.pub("state/auto_open", "ON" if self.settings.get()["door"]["auto_open"] else "OFF")
             self.mqtt.pub("state/scanning", "ON" if self.scanner.busy else "OFF")
+            await self.publish_review()
+
+    async def publish_review(self):
+        if self.mqtt:
+            self.mqtt.pub("state/review", str(self.learner.review.count()))
 
     async def set_auto_open(self, on: bool):
         self.settings.update({"door": {"auto_open": bool(on)}})
@@ -203,6 +210,12 @@ async def _housekeeping():
                 log.info("문 앞 사진 %d건 정리(보관 기간·용량)", n)
         except Exception:  # noqa: BLE001
             log.exception("문 앞 사진 정리 실패")
+        try:
+            rv = S.settings.get()["review"]
+            if S.learner.review.clean(float(rv["days"]), int(rv["max"])):
+                await S.publish_review()
+        except Exception:  # noqa: BLE001
+            log.exception("놓친 얼굴 정리 실패")
         await asyncio.sleep(3600)
 
 
@@ -257,7 +270,7 @@ async def status():
     return {"model": S.pack, "model_state": S.model_state,
             "bench": S.engine.bench if S.engine else None, "mqtt": bool(S.mqtt and S.mqtt.connected),
             "pubkey": S.capturer.public_key(), "busy": S.scanner.busy, "people": len(S.people.data["people"]),
-            "samples": int(len(M)), "settings": S.settings.get(), "last": S.last,
+            "samples": int(len(M)), "review": S.learner.review.count(), "settings": S.settings.get(), "last": S.last,
             "mock": bool(S.capturer.mock_dir)}
 
 
@@ -446,6 +459,57 @@ async def snap_file(sid: str, fn: str):
 @app.delete("/api/snaps/{sid}")
 async def snap_delete(sid: str):
     return {"ok": S.snaps.delete(sid)}
+
+
+# ---------------- 놓친 얼굴 (누구인지 지정해서 배우기) ----------------
+@app.get("/api/review")
+async def review_list():
+    return {"items": await asyncio.to_thread(S.learner.review.items), "job": S.learner.job,
+            "enabled": S.settings.get()["review"]["enabled"]}
+
+
+@app.post("/api/review/backfill")
+async def review_backfill():
+    """튜닝용으로 저장해 둔 지난 스캔 사진에서 놓친 얼굴 찾기 (뒤에서 진행)."""
+    return {"started": S.learner.backfill(), "job": S.learner.job}
+
+
+@app.get("/api/review/{iid}/{fn}")
+async def review_img(iid: str, fn: str):
+    p = S.learner.review.path(iid, fn)
+    if not p:
+        raise HTTPException(404)
+    return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/review/{iid}/assign")
+async def review_assign(iid: str, body: dict):
+    nums = body.get("faces") or []
+    if not nums:
+        raise HTTPException(400, "사진을 선택하세요")
+    if S.engine is None:
+        raise HTTPException(409, S.model_state)
+    r = await asyncio.to_thread(S.learner.assign, iid, str(body.get("person_id") or ""), nums)
+    if r is None:
+        raise HTTPException(404, "이미 처리했거나 없는 사람입니다")
+    await S.publish_review()
+    return r
+
+
+@app.delete("/api/review/{iid}")
+async def review_delete(iid: str):
+    ok = S.learner.review.delete(iid)
+    await S.publish_review()
+    return {"ok": ok}
+
+
+@app.get("/api/shadow")
+async def shadow(n: int = 0):
+    """큰 모델 관찰 요약. rows = [작은 모델 1등, 점수, 2등 점수, 큰 모델 1등, 점수, 2등 점수, 얼굴 크기, 역광]"""
+    out = await asyncio.to_thread(S.learner.shadow_summary)
+    if n:
+        out["records"] = S.learner.shadow.recent(min(n, 600))
+    return out
 
 
 @app.get("/api/tuning")

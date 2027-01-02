@@ -70,6 +70,10 @@ class Mqtt:
             "binary_sensor/doorface/scanning": {"name": "얼굴인식 스캔중", "unique_id": "doorface_scanning",
                                                 "default_entity_id": "binary_sensor.doorface_scanning",
                                                 "state_topic": f"{P}/state/scanning", "icon": "mdi:cctv"},
+            "sensor/doorface/review": {"name": "얼굴인식 확인할 얼굴", "unique_id": "doorface_review",
+                                       "default_entity_id": "sensor.doorface_review",
+                                       "state_topic": f"{P}/state/review", "unit_of_measurement": "건",
+                                       "icon": "mdi:account-question"},
         }
         for path, c in cfgs.items():
             self.c.publish(f"homeassistant/{path}/config", json.dumps({**c, **avail}, ensure_ascii=False),
