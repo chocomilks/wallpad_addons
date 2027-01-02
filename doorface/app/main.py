@@ -475,9 +475,9 @@ async def review_backfill():
 
 
 @app.post("/api/check")
-async def check_start():
+async def check_start(body: dict | None = None):
     """등록 상태 점검 시작: 남아 있는 튜닝용 사진을 지금 등록 상태로 다시 판정 (문은 열지 않음)."""
-    return {"started": S.learner.check(), "job": S.learner.job}
+    return {"started": S.learner.check((body or {}).get("skip") or []), "job": S.learner.job}
 
 
 @app.get("/api/check")

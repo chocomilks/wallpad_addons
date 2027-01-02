@@ -356,3 +356,13 @@ def test_check_leaves_out_the_scan_itself_and_changes_nothing(app):
     assert b["left_out"] == 0 and b["face_only"] == ["새분", 3] and b["with_phone"] == ["새분", 1]
     assert app.capturer.opens == 0 and app.learner.review.count() == 0
     assert len(app.people.get(pid)["samples"]) == 4 and len(app.learner.checked["pairs"]) == 2
+
+    # 둘째 스캔을 알아보게 한 사진들을 뺐다고 치면 못 알아봄 (실제로 지우지는 않음)
+    ids = [x["id"] for x in app.people.get(pid)["samples"]]
+    assert b["faces"][0][-1] in ids
+
+    async def go2():
+        assert app.learner.check(ids)
+        await app.learner._task
+    asyncio.run(go2())
+    assert app.learner.checked["scans"][1]["face_only"] is None and len(app.people.get(pid)["samples"]) == 4

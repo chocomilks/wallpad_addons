@@ -553,12 +553,13 @@ class Learner:
             self.big.close()
 
     # ---- 등록 상태 점검: 남아 있는 지난 스캔을 지금 등록 사진·기준으로 다시 판정 (문은 열지 않음, 아무것도 저장·등록하지 않음) ----
-    def check(self) -> bool:
+    def check(self, skip=()) -> bool:
+        """skip: 이 사진들(id)이 없다고 치고 점검 — 지우기 전에 효과를 미리 봄."""
         if self.job["state"] == "running" or self.s.engine is None:
             return False
         self.job = {"state": "running", "kind": "check", "done": 0, "total": 0, "found": 0}
         self.checked = None
-        self._task = asyncio.create_task(self._check())
+        self._task = asyncio.create_task(self._check({str(x) for x in skip}))
         return True
 
     def pairs(self) -> list:
@@ -573,7 +574,7 @@ class Learner:
                                 round(float(top.max()), 3)])
         return out
 
-    async def _check(self):
+    async def _check(self, skip: set):
         try:
             async with self.lock:
                 m = self.s.settings.get()["match"]
@@ -589,17 +590,17 @@ class Learner:
                         todo.append((d, ev))
                 self.job["total"], rows = len(todo), []
                 for d, ev in todo:
-                    r = await self._check_one(os.path.join(root, d), d, ev, m)
+                    r = await self._check_one(os.path.join(root, d), d, ev, m, skip)
                     if r:
                         rows.append(r)
                     self.job["done"] += 1
-                self.checked = {"ts": time.time(), "pairs": await asyncio.to_thread(self.pairs), "scans": rows}
+                self.checked = {"ts": time.time(), "skip": sorted(skip), "pairs": await asyncio.to_thread(self.pairs), "scans": rows}
                 self.job["state"] = "done"
         except Exception as e:  # noqa: BLE001
             log.exception("등록 상태 점검 실패")
             self.job.update(state="error", detail=str(e))
 
-    async def _check_one(self, path, d, ev, m):
+    async def _check_one(self, path, d, ev, m, skip):
         from .scanner import _bump
         seen = []
         for fn in sorted(os.listdir(path)):
@@ -628,7 +629,11 @@ class Learner:
             if smp[k].get("src") == "review":
                 drop |= np.array([x.get("src") == "review" for x in smp]) & (np.abs(ts - ts[k]) < 5) & (owner == owner[k])
                 label = persons[int(owner[k])]["name"]
+        drop |= np.array([x["id"] in skip for x in smp], bool)
         Mk, ok = M[~drop], owner[~drop]
+        ids = [x["id"] for x, k in zip(smp, drop) if not k]
+        if not ids:
+            return None
         light, miss, strict = {}, {}, Votes(m["consec_strict"], m.get("strict_window", 8))
         name = {p["id"]: p["name"] for p in persons}
         who_l = who_s = None
@@ -647,7 +652,8 @@ class Learner:
                 if who_s is None and strict.get(p) >= strict.need:
                     who_s = [name[p], i]
             tight += any(j["qok_l"] and j["sim"] >= m["thr_phone"] and j["sim"] - j["second"] < m["min_margin"] for j in js)
-            rows.append([i, js[0]["name"], js[0]["sim"], js[0]["second"], js[0]["q"]["size"]])
+            rows.append([i, js[0]["name"], js[0]["sim"], js[0]["second"], js[0]["q"]["size"],
+                         ids[int(np.argmax(Mk @ faces[0].embedding))]])      # 마지막: 가장 비슷했던 등록 사진
         return {"scan": d, "result": ev["result"], "was": ev.get("person"), "label": label, "left_out": int(drop.sum()),
                 "with_phone": who_l, "face_only": who_s, "tight": tight, "faces": rows}
 
